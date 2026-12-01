@@ -34,15 +34,28 @@
 #'   later.
 #' @param edge_mode Whether network ties are treated as `"undirected"`
 #'   (default) or `"directed"`.
-#' @param unweighted Logical; if `TRUE` (default), deduplicates edges per wave
-#'   and assigns unit weight `1.0`.
+#' @param unweighted Logical; if `TRUE` (default), sets every surviving edge's
+#'   weight to `1.0` and deduplicates parallel edges per period so each
+#'   connected pair counts once. Because `exposure_lift` only checks whether a
+#'   tie exists, this mainly changes `centrality_lift`: `TRUE` measures
+#'   **breadth** (whether using a word connects an author to more distinct peers
+#'   next period), while `FALSE` measures **intensity** (whether using a word
+#'   deepens existing ties).
 #' @param core_network_only Logical; if `TRUE` (default), restricts text
-#'   processing to authors who appear in the interaction network.
+#'   processing, vocabulary filtering, share growth, reach, and entropy strictly
+#'   to authors who appear in the network files, skipping peripheral authors
+#'   before tokenization. Setting this to `TRUE` aligns all metrics and plots
+#'   onto the exact same connected population so outside mass-media chatter does
+#'   not mask core-network convergence or flatten entropy.
 #' @param include_2hop_via_absent Logical; if `TRUE`, adds indirect 2-hop
 #'   exposure mediated by network nodes absent from the text corpus. Defaults
 #'   to `FALSE`.
 #' @param min_edge_weight Numeric minimum raw edge weight filter (strictly
-#'   greater than `min_edge_weight`) when `weight_col` is supplied.
+#'   greater than `min_edge_weight`) applied while streaming edge files into
+#'   DuckDB, **before** `unweighted = TRUE` converts weights to `1.0`. At `0`
+#'   (default), every positive edge is kept. Raising it (e.g., to `1.5` or your
+#'   median edge weight) prunes weak or incidental ties before binarizing,
+#'   reducing noise, database size, and runtime.
 #' @param max_mediator_deg Integer upper bound on mediator degree when
 #'   `include_2hop_via_absent = TRUE`.
 #' @param new_adopters_only Logical; if `TRUE` (default), excludes users who

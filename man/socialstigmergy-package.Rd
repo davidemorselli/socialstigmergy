@@ -10,6 +10,81 @@ Tools for detecting empirical stigmergic signals in longitudinal social media
 text and interaction networks, alongside longitudinal agent-based network
 text-stream simulations.
 }
+\details{
+This package looks for \strong{stigmergic words}—words, phrases, or slogans that
+act like social "breadcrumbs" coordinating how a community talks. In simple
+terms, it hunts for words that grow quickly, spread to more authors, catch
+on through social connections, and reward the people who use them with more
+attention in the next time period.
+\subsection{Empirical Detection Pipeline (Step by Step)}{
+\itemize{
+\item \strong{Stage 1: Heavy Lifting & Data Preparation (\code{compute_stigmergy_base_db()})}
+Because social media datasets can be huge, this step uses a fast on-disk
+database (DuckDB) to process your raw files \strong{once} and save a compact
+summary:
+\enumerate{
+\item \emph{Load the social network:} Reads who interacted with or retweeted whom
+in each time period, cleans usernames, and optionally filters out weak
+ties (\code{min_edge_weight}) or focuses on the connected core network
+(\code{core_network_only}).
+\item \emph{Clean posts & extract words:} Removes links, \verb{@mentions}, symbols,
+and common filler words, keeping only words used often enough to be
+meaningful.
+\item \emph{Measure language variety & word popularity:} Tracks how varied each
+author's vocabulary is (entropy) and calculates each word's share of
+the conversation and author reach in every period.
+\item \emph{Track social spread across periods:} Checks whether people connected
+to someone who used a word in one period are more likely to start using
+it themselves in the next period.
+\item \emph{Track popularity boosts:} Checks whether using a word in one period is
+followed by a boost in an author's network attention in the next period,
+compared against that same author's own personal average.
+\item \emph{Shrink the database:} Drops temporary scratch tables and returns a
+lightweight summary object you can save and reuse anytime.
+}
+\item \strong{Stage 2: Fast Scoring & Flagging Signals (\code{score_stigmergy()})}
+Runs in under a second on the Stage 1 summary so you can freely adjust
+thresholds:
+\enumerate{
+\item \emph{Growth & trend:} Compares early vs. late periods for share growth,
+reach gain, and steady upward trend.
+\item \emph{Social spread score:} Compares adoption rates between connected
+(exposed) and unconnected (unexposed) users, with a small-sample safety
+cushion (\code{eb_prior_m}). You can compare all periods pooled together or
+within each period separately (\code{within_wave}).
+\item \emph{Overall score & hurdles:} Combines all five metrics (capped by
+\code{z_cap} so one extreme metric cannot hijack the ranking) into
+\code{stigmergy_score}, flagging a word as detected only if it clears every
+hurdle at once (\code{score_threshold}, \code{min_lfc}, \code{min_reach_gain},
+\code{min_exposure_lift}, \code{min_centrality_lift}).
+}
+\item \strong{Stage 3: Charts, Summaries & Diagnostic Explorers}
+\itemize{
+\item \code{plot_stigmergy_dashboard()}: Draws four diagnostic charts (Growth vs.
+Reach, Social Spread vs. Popularity Boost, Adoption Over Time, and
+Vocabulary Variety Over Time).
+\item \code{summary()}: Prints a readable overview table and displays the dashboard.
+\item \code{inspect_decay_cloud()}: Audits words with strongly negative pooled
+scores to check whether they are short-lived fads (Simpson's Paradox).
+\item \code{inspect_high_centrality_candidates()}: Audits non-detected "near-miss"
+words that show strong popularity boosts, listing which hurdle(s)
+disqualified them.
+}
+}
+}
+
+\subsection{Simulation Suite}{
+\itemize{
+\item \code{build_small_world_baseline()}: Builds a small-world baseline network
+where each agent balances original writing against quoting neighbors.
+\item \code{simulate_stigmergic_streams()}: Simulates how words spread and reshape
+network attention over time under \code{"hidden"}, \code{"emergent"}, or \code{"seeded"}
+regimes.
+\item \code{detect_stigmergic_tokens()}: Blindly scores simulated word streams to
+test whether the detector recovers true stigmergic signals.
+}
+}
+}
 \section{Empirical Detection Pipeline}{
 
 \itemize{
@@ -19,10 +94,8 @@ and lagged centrality statistics.
 \item \code{\link[=score_stigmergy]{score_stigmergy()}}: Stage 2 fast in-memory scoring with pooled or
 within-wave empirical-Bayes exposure lift, centrality lift, and composite
 detection gates.
-\item \code{\link[=permute_stigmergy_db]{permute_stigmergy_db()}}: Stage 3 read-only degree-preserving network
-rewiring and degree-stratified centrality permutation tests.
 \item \code{\link[=plot_stigmergy_dashboard]{plot_stigmergy_dashboard()}}, \code{\link[=inspect_decay_cloud]{inspect_decay_cloud()}}, and
-\code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}}: Stage 4 visualization and
+\code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}}: Stage 3 visualization and
 diagnostic explorers.
 }
 }
@@ -39,6 +112,14 @@ simulated wave streams and transition matrices.
 }
 }
 
+\seealso{
+Useful links:
+\itemize{
+  \item \url{https://github.com/davidemorselli/socialstigmergy}
+  \item Report bugs at \url{https://github.com/davidemorselli/socialstigmergy/issues}
+}
+
+}
 \author{
 \strong{Maintainer}: Davide Morselli \email{davide.morselli@unil.ch}
 

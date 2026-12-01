@@ -26,7 +26,7 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
 
   scope_lbl <- if (isTRUE(p$core_network_only)) "Core Only" else "Full Corpus"
   wt_lbl    <- if (isTRUE(p$unweighted)) "Unweighted" else "Weighted"
-  exp_lbl   <- if (p$exposure_mode == "within_wave") "Within-Wave EB Exposure Lift" else "Pooled EB Exposure Lift"
+  exp_lbl   <- if (p$exposure_mode == "within_wave") "Peer-to-Peer Spread (Within-Wave)" else "Peer-to-Peer Spread (Pooled)"
 
   rk_plot <- rk |>
     dplyr::mutate(status = ifelse(.data$detected, "Detected Signal", "Background")) |>
@@ -71,17 +71,17 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
         "%s | %s (%s) | Authors = %d | Overlap = %d (%.1f%%)",
         scope_lbl, p$edge_mode, wt_lbl, p$n_text_authors, p$n_overlap_users, p$overlap_pct_text
       ),
-      x = "Share Amplification (Log2 Fold-Change)",
-      y = "Active-Author Reach Gain (% pts)",
+      x = "Word Growth (Log2 Fold-Change)",
+      y = "Author Reach Gain (% pts)",
       color = "Classification",
       size = "Score"
     ) +
     ggplot2::theme_minimal(base_size = 11)
 
   cent_ylab <- if (p$edge_mode == "undirected") {
-    if (p$unweighted) "Lagged Author Degree-Share Lift (x 1,000)" else "Lagged Author Weighted-Degree Lift (x 1,000)"
+    if (p$unweighted) "Gain in Connections (x 1,000)" else "Gain in Weighted Connections (x 1,000)"
   } else {
-    if (p$unweighted) "Lagged Author In-Degree Share Lift (x 1,000)" else "Lagged Author In-RT Share Lift (x 1,000)"
+    if (p$unweighted) "Gain in Incoming Connections (x 1,000)" else "Gain in Incoming Interactions (x 1,000)"
   }
 
   p_network <- ggplot2::ggplot(
@@ -126,7 +126,7 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
       title = sprintf("Diffusion Across Periods (%s)", scope_lbl),
       subtitle = if (length(det_toks) > 0L) paste("Detected:", paste(det_toks, collapse = ", ")) else "NONE detected",
       x = "Period",
-      y = "Active Authors Emitting Token (%)",
+      y = "Active Authors Using Word (%)",
       color = "Detected Signal"
     ) +
     ggplot2::theme_minimal(base_size = 11)
@@ -173,7 +173,7 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
       title = sprintf("Author-Level Vocabulary Entropy (%s)", scope_lbl),
       subtitle = "Mean +/- 1 SD across active authors",
       x = "Period",
-      y = if (p$normalize_entropy) "Normalized Shannon Entropy [0, 1]" else "Shannon Entropy (bits)"
+      y = if (p$normalize_entropy) "Vocabulary Diversity (0-1)" else "Vocabulary Diversity (bits)"
     ) +
     ggplot2::theme_minimal(base_size = 11)
   if (p$normalize_entropy) p_entropy <- p_entropy + ggplot2::scale_y_continuous(limits = c(0, 1))

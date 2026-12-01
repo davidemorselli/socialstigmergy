@@ -77,18 +77,31 @@ later.}
 \item{edge_mode}{Whether network ties are treated as \code{"undirected"}
 (default) or \code{"directed"}.}
 
-\item{unweighted}{Logical; if \code{TRUE} (default), deduplicates edges per wave
-and assigns unit weight \code{1.0}.}
+\item{unweighted}{Logical; if \code{TRUE} (default), sets every surviving edge's
+weight to \code{1.0} and deduplicates parallel edges per period so each
+connected pair counts once. Because \code{exposure_lift} only checks whether a
+tie exists, this mainly changes \code{centrality_lift}: \code{TRUE} measures
+\strong{breadth} (whether using a word connects an author to more distinct peers
+next period), while \code{FALSE} measures \strong{intensity} (whether using a word
+deepens existing ties).}
 
 \item{core_network_only}{Logical; if \code{TRUE} (default), restricts text
-processing to authors who appear in the interaction network.}
+processing, vocabulary filtering, share growth, reach, and entropy strictly
+to authors who appear in the network files, skipping peripheral authors
+before tokenization. Setting this to \code{TRUE} aligns all metrics and plots
+onto the exact same connected population so outside mass-media chatter does
+not mask core-network convergence or flatten entropy.}
 
 \item{include_2hop_via_absent}{Logical; if \code{TRUE}, adds indirect 2-hop
 exposure mediated by network nodes absent from the text corpus. Defaults
 to \code{FALSE}.}
 
 \item{min_edge_weight}{Numeric minimum raw edge weight filter (strictly
-greater than \code{min_edge_weight}) when \code{weight_col} is supplied.}
+greater than \code{min_edge_weight}) applied while streaming edge files into
+DuckDB, \strong{before} \code{unweighted = TRUE} converts weights to \code{1.0}. At \code{0}
+(default), every positive edge is kept. Raising it (e.g., to \code{1.5} or your
+median edge weight) prunes weak or incidental ties before binarizing,
+reducing noise, database size, and runtime.}
 
 \item{max_mediator_deg}{Integer upper bound on mediator degree when
 \code{include_2hop_via_absent = TRUE}.}

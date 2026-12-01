@@ -15,22 +15,46 @@
 #' @param exposure_mode Which exposure lift estimator to use in the composite
 #'   score and gate: `"pooled"` (default) or `"within_wave"` (stratified within
 #'   each period to avoid pooled-wave decay artifacts).
-#' @param eb_prior_m Strictly positive empirical-Bayes pseudo-count strength for
-#'   shrinking exposure adoption probabilities toward baseline rates.
+#' @param eb_prior_m Strictly positive Empirical Bayes shrinkage strength
+#'   (default `5.0`). Pulls both exposed and unexposed adoption rates toward
+#'   the word's overall base adoption rate `p0` using `m` pseudo-observations:
+#'   `(n_adopt + m * p0) / (n_total + m)`. This prevents tiny-sample explosions
+#'   (e.g., when `n_exp_total = 0`, the ratio cleanly becomes `p0 / p0 = 1`,
+#'   giving `exposure_lift = 0`, while large samples are barely affected).
+#'   Increase `eb_prior_m` (e.g., `10`–`20`) to be more conservative toward rare
+#'   words; lower it (e.g., `1`–`2`) if your network is sparse.
 #' @param cent_prior_m Non-negative optional empirical-Bayes shrinkage prior
 #'   pulling small-sample centrality lifts toward zero. Defaults to `0.0`.
-#' @param z_cap Numeric winsorization cap applied to standardized component
-#'   z-scores (`[-z_cap, z_cap]`). Set to `NULL` or `Inf` to disable capping.
-#' @param score_threshold Minimum composite `stigmergy_score` required to flag a
-#'   token as detected.
+#' @param z_cap Numeric winsorization cap (default `4.0`) that caps each of the
+#'   five standardized component scores (`z_lfc`, `z_reach`, `z_trend`, `z_exp`,
+#'   `z_cent`) to `[-z_cap, +z_cap]` before averaging them into
+#'   `stigmergy_score`. Prevents a single skewed text metric from hijacking the
+#'   overall ranking when network metrics are near zero. Lowering it (e.g.,
+#'   `3.0`) enforces stricter balance across dimensions; set to `NULL` or
+#'   `Inf` to disable capping.
+#' @param score_threshold Minimum composite `stigmergy_score` (default `1.5`,
+#'   meaning +1.5 SD above the vocabulary average across all five capped
+#'   dimensions) required to flag a word as detected. Raise toward `1.8`–`2.0`
+#'   if too many words are flagged; lower toward `1.2` for a broader shortlist.
 #' @param min_lfc Minimum log2 fold-change in token share required for
 #'   detection.
-#' @param min_reach_gain Minimum gain in active-author reach (proportion)
-#'   required for detection.
-#' @param min_exposure_lift Minimum exposure lift required for detection (when
-#'   exposure data are available).
-#' @param min_centrality_lift Minimum lagged centrality lift required for
-#'   detection (when centrality data are available).
+#' @param min_reach_gain Minimum gain in active-author reach (`late_reach -
+#'   early_reach`, default `0.01` = +1 percentage point). Filters out spam or
+#'   hyper-niche jargon repeated by a few accounts. Lower it (e.g., `0.005`) to
+#'   detect smaller sub-community cascades.
+#' @param min_exposure_lift Minimum required log2 relative risk of new adoption
+#'   among exposed vs. unexposed authors (default `0.25`, meaning exposed
+#'   non-users are at least `2^0.25` ≈ 19% more likely to adopt the word next
+#'   period). Acts as the main filter against outside broadcast shocks. Raise
+#'   to `0.5` (≈ +41% lift) or `1.0` (2x lift) to isolate strongly contagious
+#'   words.
+#' @param min_centrality_lift Minimum required within-author gain in normalized
+#'   degree/strength share at period `t` after using the word at `t - 1`
+#'   (default `0.0`, disqualifying words linked to a loss of connectivity).
+#'   **Note on scale:** this threshold is in raw share units, *not* multiplied
+#'   by 1,000 like the plot y-axis and summary table (to require +0.1 on the
+#'   plot, pass `0.0001`). Set to `-Inf` to detect pure peer-to-peer contagion
+#'   regardless of centrality gains.
 #'
 #' @return An S3 object of class `"empirical_stigmergy"` containing:
 #' \describe{

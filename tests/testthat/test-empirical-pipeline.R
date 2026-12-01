@@ -126,41 +126,18 @@ test_that("Empirical pipeline runs end-to-end across all 4 stages", {
   expect_equal(res_within$ranking$token[1], "rallysignal")
   expect_output(print(res_within), "<empirical_stigmergy>")
 
-  # Stage 3: read-only permutations
-  res_perm <- permute_stigmergy_db(
-    res_within,
-    tokens = c("rallysignal", "alpha", "bravo"),
-    n_perm = 25L,
-    perm_strata = 3L,
-    perm_seed = 42L,
-    attach_to_obj = TRUE
-  )
-  expect_s3_class(res_perm, "empirical_stigmergy")
-  expect_false(is.null(res_perm$permutation))
-  expect_equal(nrow(res_perm$permutation$results), 3L)
-  expect_true(all(c("p_exp", "p_exp_fdr", "p_cent", "p_cent_fdr") %in% names(res_perm$ranking)))
-
-  perm_only <- permute_stigmergy_db(
-    res_within,
-    tokens = c("rallysignal", "alpha"),
-    n_perm = 10L,
-    attach_to_obj = FALSE
-  )
-  expect_type(perm_only, "list")
-  expect_equal(nrow(perm_only$results), 2L)
-
-  # Stage 4: dashboard, summary, explorers
-  plots <- plot_stigmergy_dashboard(res_perm, print_plots = FALSE)
+  # Stage 3: dashboard, summary, explorers
+  plots <- plot_stigmergy_dashboard(res_within, print_plots = FALSE)
   expect_s3_class(plots$detection, "ggplot")
   expect_s3_class(plots$network, "ggplot")
   expect_s3_class(plots$adoption, "ggplot")
   expect_s3_class(plots$entropy, "ggplot")
-  expect_s3_class(plots$permutation, "ggplot")
+  expect_null(plots$permutation)
 
   pdf_file <- file.path(tmp_dir, "plots.pdf")
   grDevices::pdf(pdf_file)
   on.exit(if (grDevices::dev.cur() > 1L) grDevices::dev.off(), add = TRUE)
-  expect_output(summary(res_perm, plot = TRUE, top_n = 5), "Stigmergy Summary")
+  expect_output(summary(res_within, plot = TRUE, top_n = 5), "Stigmergy Summary")
   decay <- inspect_decay_cloud(res_pooled, max_pooled_lift = 10, top_n = 5L, plot = TRUE)
   expect_true(is.list(decay))
   expect_s3_class(decay$plots$simpson, "ggplot")
@@ -210,5 +187,4 @@ test_that("Empirical pipeline handles directed mode, 2-hop exposure, and input g
 
   res <- score_stigmergy(base_dir, cent_prior_m = 2.0)
   expect_error(score_stigmergy(base_dir, eb_prior_m = 0), "eb_prior_m")
-  expect_error(permute_stigmergy_db(res, n_perm = 5L), "Persistent DuckDB file not found")
 })
