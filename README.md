@@ -24,63 +24,9 @@ remotes::install_github("davidemorselli/socialstigmergy")
 devtools::install("socialstigmergy")
 ```
 
-## Quick Start
-
-### Empirical Pipeline
-
-```r
-library(socialstigmergy)
-
-# Stage 1: Run once and save
-base <- compute_stigmergy_base_db(
-  text_files = text_files,
-  edge_files = edge_files,
-  period_labels = c("P1", "P2", "P3", "P4"),
-  db_path = "base_core_unw.duckdb",
-  keep_db = TRUE
-)
-
-# Stage 2: Instant in-memory scoring (within-wave avoids pooling decay)
-res <- score_stigmergy(base, exposure_mode = "within_wave")
-summary(res, top_n = 20)
-
-# Stage 3: Read-only permutation tests
-res_perm <- permute_stigmergy_db(res, n_perm = 500L)
-plot(res_perm)
-
-# Stage 4: Diagnostic explorers
-decay_audit <- inspect_decay_cloud(res)
-hi_cent <- inspect_high_centrality_candidates(res, min_cent_obs = 5L)
-```
-
-### Simulation Suite
-
-```r
-library(socialstigmergy)
-
-# Hidden mode (blind recovery of secret reactive words)
-sim_hidden <- simulate_stigmergic_streams(
-  mode = "hidden", n_hidden = 2, beta = 6.0, rho = 0.25, kappa = 12.0, seed = 101
-)
-summary(sim_hidden)
-
-# Emergent mode (spontaneous symmetry breaking)
-sim_emergent <- simulate_stigmergic_streams(
-  mode = "emergent", surprise_thresh = 2.2, beta = 8.0, rho = 0.30, kappa = 12.0, seed = 202
-)
-summary(sim_emergent)
-
-# Seeded mode (Wave-1 SIG_A vs. inert CTRL_B comparison)
-sim_seeded <- simulate_stigmergic_streams(
-  mode = "seeded", beta = 8.0, rho = 0.25, kappa = 15.0, seed = 101
-)
-summary(sim_seeded)
-```
-
-
 ---
 
-## How to Use the Functions
+## How to Use the `socialstigmergy` Package
 
 ### 1. Empirical Detection Pipeline
 
