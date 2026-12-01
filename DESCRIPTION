@@ -1,0 +1,48 @@
+Package: socialstigmergy
+Title: Empirical Detection and Simulation of Social Stigmergy in Text Networks
+Version: 0.1.0
+Authors@R:
+    person(
+      given = "Davide",
+      family = "Morselli",
+      email = "davide.morselli@unil.ch",
+      role = c("aut", "cre")
+    )
+Description: Provides tools for empirically detecting and simulating social
+    stigmergy in longitudinal text-producing networks. The empirical pipeline
+    uses an out-of-core 'DuckDB' backend to compute token diffusion,
+    author-level vocabulary entropy, empirical-Bayes lagged network exposure
+    lift (both pooled and within-wave), lagged author centrality lift,
+    degree-preserving network and stratified centrality permutation tests,
+    diagnostic dashboards, and candidate explorers. The simulation suite
+    generates small-world longitudinal text-stream dynamics under hidden,
+    emergent, and seeded stigmergic regimes with blind post-hoc detection.
+License: MIT + file LICENSE
+URL: https://github.com/davidemorselli/socialstigmergy
+BugReports: https://github.com/davidemorselli/socialstigmergy/issues
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Depends:
+    R (>= 4.1.0)
+Imports:
+    DBI,
+    Matrix,
+    dplyr,
+    duckdb,
+    ggplot2,
+    parallel,
+    readr,
+    rlang,
+    stats,
+    stringr,
+    tibble,
+    tidyr,
+    tidytext,
+    utils
+Suggests:
+    cli,
+    ggrepel,
+    igraph,
+    patchwork,
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
