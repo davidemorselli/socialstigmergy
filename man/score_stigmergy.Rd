@@ -16,7 +16,9 @@ score_stigmergy(
   min_lfc = 0.75,
   min_reach_gain = 0.01,
   min_exposure_lift = 0.25,
-  min_centrality_lift = 0
+  min_centrality_lift = 0,
+  exposure_cap = 4,
+  exposure_gate = c("lower_ci", "point")
 )
 }
 \arguments{
@@ -41,10 +43,11 @@ the word's overall base adoption rate \code{p0} using \code{m} pseudo-observatio
 (e.g., when \code{n_exp_total = 0}, the ratio cleanly becomes \code{p0 / p0 = 1},
 giving \code{exposure_lift = 0}, while large samples are barely affected).
 Increase \code{eb_prior_m} (e.g., \code{10}–\code{20}) to be more conservative toward rare
-words; lower it (e.g., \code{1}–\code{2}) if your network is sparse.}
+words; lower it (e.g., \code{1}–\code{2}) when the network is sparse.}
 
 \item{cent_prior_m}{Non-negative optional empirical-Bayes shrinkage prior
-pulling small-sample centrality lifts toward zero. Defaults to \code{0.0}.}
+pulling small-sample centrality differences (\code{centrality_lift_raw}) toward
+zero via \code{n_cent_obs / (n_cent_obs + cent_prior_m)}. Defaults to \code{0.0}.}
 
 \item{z_cap}{Numeric winsorization cap (default \code{4.0}) that caps each of the
 five standardized component scores (\code{z_lfc}, \code{z_reach}, \code{z_trend}, \code{z_exp},
@@ -73,24 +76,38 @@ period). Acts as the main filter against outside broadcast shocks. Raise
 to \code{0.5} (≈ +41\% lift) or \code{1.0} (2x lift) to isolate strongly contagious
 words.}
 
-\item{min_centrality_lift}{Minimum required within-author gain in normalized
-degree/strength share at period \code{t} after using the word at \code{t - 1}
-(default \code{0.0}, disqualifying words linked to a loss of connectivity).
-\strong{Note on scale:} this threshold is in raw share units, \emph{not} multiplied
-by 1,000 like the plot y-axis and summary table (to require +0.1 on the
-plot, pass \code{0.0001}). Set to \code{-Inf} to detect pure peer-to-peer contagion
-regardless of centrality gains.}
+\item{min_centrality_lift}{Minimum required excess gain in normalized
+degree/strength share (\code{cent_share(u + 1) - cent_share(u)}) for users of
+the word at wave \code{u} compared with active overlap non-users in the same
+wave (default \code{0.0}, disqualifying words linked to relative connectivity
+loss). \strong{Note on scale:} this threshold is in raw share units, \emph{not}
+multiplied by 1,000 like the plot y-axis and summary table (to require
++0.1 on the plot, pass \code{0.0001}). Set to \code{-Inf} to detect pure
+peer-to-peer contagion regardless of centrality gains.}
+
+\item{exposure_cap}{Symmetric cap on the log2 scale (default \code{4.0}) applied
+to \code{exposure_lift} (used in \code{z_exp}) and to \code{exposure_lift_lo} /
+\code{exposure_lift_hi}; the uncapped point estimate stays in
+\code{exposure_lift_raw}. Set to \code{NULL} or \code{Inf} to disable capping.}
+
+\item{exposure_gate}{Character string choosing how \code{pass_exp} is evaluated:
+\code{"lower_ci"} (default) requires the lower 95\% confidence bound
+\code{exposure_lift_lo >= min_exposure_lift}; \code{"point"} uses the capped point
+estimate \code{exposure_lift >= min_exposure_lift}.}
 }
 \value{
 An S3 object of class \code{"empirical_stigmergy"} containing:
 \describe{
 \item{db_path}{Path to the persistent DuckDB database (if retained).}
 \item{params}{Combined list of Stage 1 metadata and Stage 2 scoring
-parameters.}
+parameters (including \code{exposure_cap} and \code{exposure_gate}).}
 \item{detected_tokens}{Character vector of tokens passing all detection
 gates.}
 \item{ranking}{Tibble of all valid vocabulary tokens ranked by descending
-\code{stigmergy_score}, with all component metrics and pass/fail flags.}
+\code{stigmergy_score}, including exposure CIs (\code{exposure_lift_raw},
+\code{exposure_lift_se}, \code{exposure_lift_lo}, \code{exposure_lift_hi}), centrality
+differences vs. non-users (\code{centrality_lift}, \code{cent_se}, \code{n_cent_obs},
+\code{cent_nonuser_mean}, \code{cent_ci_lo}, \code{cent_ci_hi}), and gate flags.}
 \item{token_wave_stats}{Wave-by-token diffusion statistics.}
 \item{exposure_wave_stats}{Wave-by-token exposure and adoption counts.}
 \item{entropy_summary}{Wave-level author entropy summary.}
@@ -99,9 +116,10 @@ gates.}
 }
 \description{
 Computes text amplification, reach gain, temporal trend, empirical-Bayes
-exposure lift (both pooled and within-wave), lagged centrality lift, a
-winsorized composite \code{stigmergy_score}, and multi-gate signal flags from a
-precomputed \code{"stigmergy_base"} object.
+exposure lift (both pooled and within-wave, with symmetric capping and
+delta-method confidence intervals), lagged centrality lift versus same-wave
+non-users, a winsorized composite \code{stigmergy_score}, and multi-gate signal
+flags from a precomputed \code{"stigmergy_base"} object.
 }
 \seealso{
 \code{\link[=compute_stigmergy_base_db]{compute_stigmergy_base_db()}}, \code{\link[=permute_stigmergy_db]{permute_stigmergy_db()}},

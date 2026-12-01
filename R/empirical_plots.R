@@ -16,7 +16,8 @@
 #'   `network`, `adoption`, `entropy`, and `permutation` (`NULL` if not
 #'   permuted).
 #'
-#' @seealso [score_stigmergy()], [summary.empirical_stigmergy()]
+#' @seealso [score_stigmergy()], [permute_stigmergy_db()],
+#'   [summary.empirical_stigmergy()]
 #' @export
 plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
   if (!inherits(obj, "empirical_stigmergy")) stop("`obj` must be of class 'empirical_stigmergy'.")
@@ -79,9 +80,9 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
     ggplot2::theme_minimal(base_size = 11)
 
   cent_ylab <- if (p$edge_mode == "undirected") {
-    if (p$unweighted) "Gain in Connections (x 1,000)" else "Gain in Weighted Connections (x 1,000)"
+    if (p$unweighted) "Gain in Connections vs. Non-Users (x 1,000)" else "Gain in Weighted Connections vs. Non-Users (x 1,000)"
   } else {
-    if (p$unweighted) "Gain in Incoming Connections (x 1,000)" else "Gain in Incoming Interactions (x 1,000)"
+    if (p$unweighted) "Gain in Incoming Connections vs. Non-Users (x 1,000)" else "Gain in Incoming Interactions vs. Non-Users (x 1,000)"
   }
 
   p_network <- ggplot2::ggplot(
@@ -126,14 +127,14 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
       title = sprintf("Diffusion Across Periods (%s)", scope_lbl),
       subtitle = if (length(det_toks) > 0L) paste("Detected:", paste(det_toks, collapse = ", ")) else "NONE detected",
       x = "Period",
-      y = "Active Authors Using Word (%)",
-      color = "Detected Signal"
+      y = "Active Authors Using Word (%)"
     ) +
     ggplot2::theme_minimal(base_size = 11)
 
   if (length(det_toks) > 0L) {
     det_df <- dplyr::filter(traj, .data$token %in% det_toks)
     p_adoption <- p_adoption +
+      ggplot2::labs(color = "Detected Signal") +
       ggplot2::geom_line(
         data = det_df,
         ggplot2::aes(x = .data$wave, y = .data$reach_pct, color = .data$token),
@@ -194,25 +195,31 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
         null_lo = .data$exp_null_lo,
         null_hi = .data$exp_null_hi,
         sig = dplyr::case_when(
-          .data$p_exp_fdr < 0.05 ~ "FDR < 0.05",
-          .data$p_exp < 0.05 ~ "Raw p < 0.05",
+          !is.na(.data$p_exp_fdr) & .data$p_exp_fdr < 0.05 ~ "FDR < 0.05",
+          !is.na(.data$p_exp) & .data$p_exp < 0.05 ~ "Raw p < 0.05",
           TRUE ~ "n.s."
         )
       ),
       pt |> dplyr::transmute(
         token = factor(.data$token, levels = tok_ord),
-        metric = "Lagged Centrality Lift (x 1,000)",
+        metric = cent_ylab,
         obs = .data$cent_obs_perm * 1000,
         null_mean = .data$cent_null_mean * 1000,
         null_lo = .data$cent_null_lo * 1000,
         null_hi = .data$cent_null_hi * 1000,
         sig = dplyr::case_when(
-          .data$p_cent_fdr < 0.05 ~ "FDR < 0.05",
-          .data$p_cent < 0.05 ~ "Raw p < 0.05",
+          !is.na(.data$p_cent_fdr) & .data$p_cent_fdr < 0.05 ~ "FDR < 0.05",
+          !is.na(.data$p_cent) & .data$p_cent < 0.05 ~ "Raw p < 0.05",
           TRUE ~ "n.s."
         )
       )
-    )
+    ) |>
+      dplyr::filter(!is.na(.data$obs))
+
+    null_lbl <- obj$permutation$null_model
+    if (is.null(null_lbl) || !nzchar(null_lbl)) null_lbl <- obj$permutation$rewire_engine
+    if (is.null(null_lbl) || !nzchar(null_lbl)) null_lbl <- "token sets shuffled within strata"
+
     p_perm <- ggplot2::ggplot(perm_long, ggplot2::aes(y = .data$token)) +
       ggplot2::geom_segment(
         ggplot2::aes(x = .data$null_lo, xend = .data$null_hi, yend = .data$token),
@@ -223,10 +230,10 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
       ggplot2::facet_wrap(~ metric, scales = "free_x") +
       ggplot2::scale_color_manual(values = c("FDR < 0.05" = "#d95f02", "Raw p < 0.05" = "#2c7fb8", "n.s." = "gray50")) +
       ggplot2::labs(
-        title = "Observed Network Lifts vs. 95% Permutation Null Intervals",
+        title = "Observed Network Lifts vs. 95% Null Intervals (token sets shuffled among authors)",
         subtitle = sprintf(
-          "B = %d | Mode = %s | Engine: %s",
-          obj$permutation$n_perm, obj$permutation$exposure_mode, obj$permutation$rewire_engine
+          "B = %d | Mode = %s | Null: %s",
+          obj$permutation$n_perm, obj$permutation$exposure_mode, null_lbl
         ),
         x = "Metric Value",
         y = NULL,
@@ -300,17 +307,18 @@ summary.empirical_stigmergy <- function(object, plot = TRUE, top_n = 15, ...) {
 
   cols <- c(
     "token", "stigmergy_score", "detected", "total_users", "log_fold_change",
-    "reach_gain", "exposure_lift", "exposure_lift_within", "centrality_lift", "n_cent_obs"
+    "reach_gain", "exposure_lift", "exposure_lift_lo", "exposure_lift_within",
+    "centrality_lift", "n_cent_obs"
   )
   if (!is.null(object$permutation)) cols <- c(cols, "p_exp_fdr", "p_cent_fdr")
 
   tbl <- object$ranking |>
     dplyr::select(dplyr::any_of(cols)) |>
-    utils::head(top_n) |>
-    dplyr::mutate(
-      dplyr::across(dplyr::where(is.numeric), ~ round(.x, 3)),
-      centrality_lift = round(.data$centrality_lift * 1000, 3)
-    )
+    utils::head(top_n)
+  if ("centrality_lift" %in% names(tbl)) {
+    tbl <- dplyr::mutate(tbl, centrality_lift = .data$centrality_lift * 1000)
+  }
+  tbl <- dplyr::mutate(tbl, dplyr::across(dplyr::where(is.numeric), ~ round(.x, 3)))
   print(as.data.frame(tbl), row.names = FALSE)
 
   if (isTRUE(plot)) plot_stigmergy_dashboard(object, print_plots = TRUE)

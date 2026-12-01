@@ -17,13 +17,13 @@ inspect_high_centrality_candidates(
 \item{obj}{An object of class \code{"empirical_stigmergy"} returned by
 \code{\link[=score_stigmergy]{score_stigmergy()}}.}
 
-\item{min_cent_x1k}{Minimum lagged centrality lift (multiplied by 1,000).
-Defaults to \code{0.40}.}
+\item{min_cent_x1k}{Minimum lagged centrality lift versus same-wave non-users
+(multiplied by 1,000). Defaults to \code{0.40}.}
 
-\item{min_exp}{Minimum exposure lift (strictly greater than \code{min_exp}).
-Defaults to \code{0.0}.}
+\item{min_exp}{Minimum capped exposure lift (strictly greater than
+\code{min_exp}). Defaults to \code{0.0}.}
 
-\item{min_cent_obs}{Minimum number of lagged author-period observations
+\item{min_cent_obs}{Minimum number of lagged user-period observations
 (\code{n_cent_obs}) to include. Defaults to \code{1L}.}
 
 \item{top_n}{Integer number of top candidates to plot and return in
@@ -44,9 +44,10 @@ descending \code{cent_x1k}, including \code{failed_gates} and reach trajectories
 }
 \description{
 Identifies background (non-detected) tokens that nevertheless exhibit
-positive exposure lift and elevated lagged centrality lift—potentially
-indicating sub-community stigmergic cues—and reports which detection gate(s)
-disqualified each candidate alongside 95\% standard-error intervals.
+positive exposure lift and elevated lagged centrality lift versus same-wave
+non-users -- potentially indicating sub-community stigmergic cues -- and
+reports which detection gate(s) disqualified each candidate alongside 95\%
+standard-error intervals.
 }
 \seealso{
 \code{\link[=score_stigmergy]{score_stigmergy()}}, \code{\link[=inspect_decay_cloud]{inspect_decay_cloud()}},

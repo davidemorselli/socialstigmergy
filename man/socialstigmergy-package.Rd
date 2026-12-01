@@ -11,64 +11,66 @@ text and interaction networks, alongside longitudinal agent-based network
 text-stream simulations.
 }
 \details{
-This package looks for \strong{stigmergic words}—words, phrases, or slogans that
-act like social "breadcrumbs" coordinating how a community talks. In simple
-terms, it hunts for words that grow quickly, spread to more authors, catch
-on through social connections, and reward the people who use them with more
-attention in the next time period.
+This package identifies \strong{stigmergic words} -- words, phrases, or slogans
+that act like shared environmental traces coordinating how a community talks.
+It detects words that grow in volume, expand across distinct authors, spread
+through prior-period network connections, and coincide with gains in network
+connectivity compared with non-users in the same period.
 \subsection{Empirical Detection Pipeline (Step by Step)}{
 \itemize{
 \item \strong{Stage 1: Heavy Lifting & Data Preparation (\code{compute_stigmergy_base_db()})}
-Because social media datasets can be huge, this step uses a fast on-disk
-database (DuckDB) to process your raw files \strong{once} and save a compact
-summary:
+Processes raw longitudinal files \strong{once} in an on-disk DuckDB database and
+saves a compact summary object:
 \enumerate{
-\item \emph{Load the social network:} Reads who interacted with or retweeted whom
-in each time period, cleans usernames, and optionally filters out weak
-ties (\code{min_edge_weight}) or focuses on the connected core network
-(\code{core_network_only}).
-\item \emph{Clean posts & extract words:} Removes links, \verb{@mentions}, symbols,
-and common filler words, keeping only words used often enough to be
-meaningful.
-\item \emph{Measure language variety & word popularity:} Tracks how varied each
-author's vocabulary is (entropy) and calculates each word's share of
-the conversation and author reach in every period.
-\item \emph{Track social spread across periods:} Checks whether people connected
-to someone who used a word in one period are more likely to start using
-it themselves in the next period.
-\item \emph{Track popularity boosts:} Checks whether using a word in one period is
-followed by a boost in an author's network attention in the next period,
-compared against that same author's own personal average.
-\item \emph{Shrink the database:} Drops temporary scratch tables and returns a
-lightweight summary object you can save and reuse anytime.
+\item \emph{Load the social network:} Reads period-level interaction ties, cleans
+account identifiers, and optionally prunes weak ties (\code{min_edge_weight})
+or restricts analysis to the connected core (\code{core_network_only}).
+\item \emph{Clean posts & extract words:} Removes links, \verb{@mentions}, symbols, and
+stop-words, retaining words that meet minimum count and author thresholds.
+\item \emph{Measure language variety & word popularity:} Tracks author-level
+vocabulary diversity (Shannon entropy) and computes word share and
+active-author reach in every period.
+\item \emph{Track social spread across periods:} Records whether non-users exposed
+to a word through prior-period neighbors adopt it in the current period
+more often than unexposed non-users.
+\item \emph{Track connectivity gains vs. non-users:} Compares each author's change
+in network connectivity share (\code{u} to \code{u + 1}) between authors who used
+the word at period \code{u} and active core non-users in the same period.
+\item \emph{Compact the database:} Drops scratch tables while keeping the compact
+tables required for downstream read-only permutation tests.
 }
-\item \strong{Stage 2: Fast Scoring & Flagging Signals (\code{score_stigmergy()})}
-Runs in under a second on the Stage 1 summary so you can freely adjust
-thresholds:
+\item \strong{Stage 2: Fast Scoring & Detection Gates (\code{score_stigmergy()})}
+Runs in milliseconds on the Stage 1 summary:
 \enumerate{
-\item \emph{Growth & trend:} Compares early vs. late periods for share growth,
-reach gain, and steady upward trend.
-\item \emph{Social spread score:} Compares adoption rates between connected
-(exposed) and unconnected (unexposed) users, with a small-sample safety
-cushion (\code{eb_prior_m}). You can compare all periods pooled together or
-within each period separately (\code{within_wave}).
-\item \emph{Overall score & hurdles:} Combines all five metrics (capped by
-\code{z_cap} so one extreme metric cannot hijack the ranking) into
-\code{stigmergy_score}, flagging a word as detected only if it clears every
-hurdle at once (\code{score_threshold}, \code{min_lfc}, \code{min_reach_gain},
-\code{min_exposure_lift}, \code{min_centrality_lift}).
+\item \emph{Growth & trend:} Compares early vs. late periods for word share growth,
+reach gain, and monotonic upward trend.
+\item \emph{Capped exposure lift & confidence intervals:} Computes Empirical Bayes
+log2 relative risk (\code{eb_prior_m}) under \code{"pooled"} or \code{"within_wave"}
+mode, applies a symmetric cap (\code{exposure_cap}, default \code{4.0}) to tame
+small-sample ratio spikes, and computes delta-method 95\% confidence
+bounds (\code{exposure_lift_lo}, \code{exposure_lift_hi}).
+\item \emph{Composite score & five gates:} Combines standardized, winsorized
+components (\code{z_cap}) into \code{stigmergy_score} and flags a word as
+\code{detected} only when all five gates pass simultaneously -- requiring the
+lower 95\% exposure bound \code{exposure_lift_lo >= min_exposure_lift} by
+default (\code{exposure_gate = "lower_ci"}).
 }
-\item \strong{Stage 3: Charts, Summaries & Diagnostic Explorers}
+\item \strong{Stage 3: Permutation Null Test (\code{permute_stigmergy_db()})}
+Tests whether observed exposure and centrality lifts exceed chance under a
+null model that holds the network (every tie and author degree) and each
+author's period activity (distinct vocabulary words used) fixed, shuffling
+token sets across authors within activity-by-degree strata per period.
+\item \strong{Stage 4: Summaries, Dashboard & Diagnostic Explorers}
 \itemize{
-\item \code{plot_stigmergy_dashboard()}: Draws four diagnostic charts (Growth vs.
-Reach, Social Spread vs. Popularity Boost, Adoption Over Time, and
-Vocabulary Variety Over Time).
-\item \code{summary()}: Prints a readable overview table and displays the dashboard.
-\item \code{inspect_decay_cloud()}: Audits words with strongly negative pooled
-scores to check whether they are short-lived fads (Simpson's Paradox).
-\item \code{inspect_high_centrality_candidates()}: Audits non-detected "near-miss"
-words that show strong popularity boosts, listing which hurdle(s)
-disqualified them.
+\item \code{summary()} and \code{plot_stigmergy_dashboard()}: Prints top-ranked words
+(with scaled centrality lift and exposure lower bounds) and renders the
+multi-panel diagnostic dashboard (including the permutation null panel
+when \code{permute_stigmergy_db()} has been run).
+\item \code{inspect_decay_cloud()}: Diagnoses strongly negative pooled exposure
+lifts caused by early-peaking topics (Simpson's Paradox).
+\item \code{inspect_high_centrality_candidates()}: Audits non-detected words with
+elevated connectivity gains versus non-users and reports which gate(s)
+disqualified each candidate.
 }
 }
 }
@@ -90,12 +92,14 @@ test whether the detector recovers true stigmergic signals.
 \itemize{
 \item \code{\link[=compute_stigmergy_base_db]{compute_stigmergy_base_db()}}: Stage 1 out-of-core DuckDB aggregation of
 network edges, tokenized text, vocabulary entropy, lagged exposure counts,
-and lagged centrality statistics.
-\item \code{\link[=score_stigmergy]{score_stigmergy()}}: Stage 2 fast in-memory scoring with pooled or
-within-wave empirical-Bayes exposure lift, centrality lift, and composite
-detection gates.
+and per-wave user vs. non-user centrality change statistics.
+\item \code{\link[=score_stigmergy]{score_stigmergy()}}: Stage 2 fast in-memory scoring with capped pooled or
+within-wave Empirical Bayes exposure lift, 95\% confidence intervals,
+same-wave non-user centrality comparison, and five detection gates.
+\item \code{\link[=permute_stigmergy_db]{permute_stigmergy_db()}}: Stage 3 read-only permutation null test
+preserving network degree and per-author period activity.
 \item \code{\link[=plot_stigmergy_dashboard]{plot_stigmergy_dashboard()}}, \code{\link[=inspect_decay_cloud]{inspect_decay_cloud()}}, and
-\code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}}: Stage 3 visualization and
+\code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}}: Stage 4 visualization and
 diagnostic explorers.
 }
 }

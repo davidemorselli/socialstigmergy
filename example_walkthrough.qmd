@@ -1,0 +1,447 @@
+---
+title: "Detecting Social Stigmergy in Social Media: A People-Opinion Network approach"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: false
+    theme: cosmo
+execute:
+  eval: true
+  warning: false
+  message: false
+number-sections: true
+embed-resources: true
+editor: visual
+---
+
+## 1. Introduction: What `socialstigmergy` Measures
+
+In biology, **stigmergy** describes how ants or termites coordinate without talking directly to one another: one individual leaves a trace in the environment (such as a pheromone trail), and others sense that trace and reinforce it.
+
+In online communities, **social stigmergy** works through shared language. When an author posts a word, hashtag, or phrase, that word becomes a visible trace in the social network. Other people who see that trace from their connections may adopt the word in the next time period, and using the word can coincide with gaining new connections in the network relative to non-users in the same period.
+
+The `socialstigmergy` package separates genuine peer-to-peer linguistic coordination from ordinary chatter, small-clique jargon, and outside news shocks across four stages:
+
+1.  **Stage 1 (`compute_stigmergy_base_db()`)**: Reads raw text and network files across time periods ("waves") and stores aggregated vocabulary, exposure, and same-wave user-versus-non-user connectivity statistics in a local `DuckDB` database.
+2.  **Stage 2 (`score_stigmergy()`)**: Scores every word across five dimensions—including capped Empirical Bayes exposure lift with 95% confidence intervals and connectivity gains versus same-wave non-users—and applies five quality gates to flag stigmergic signals.
+3.  **Stage 3 (`summary()`, `plot_stigmergy_dashboard()`, `permute_stigmergy_db()`)**: Summarizes top-ranked words in a table, renders a multi-panel diagnostic dashboard, and tests observed network lifts against a permutation null model holding author activity and network degree fixed.
+4.  **Stage 4 (`inspect_decay_cloud()`, `inspect_high_centrality_candidates()`)**: Audits borderline ("gray-pattern") words, such as early-peaking fads and sub-community cues tied to rising network connectivity.
+
+------------------------------------------------------------------------
+
+## 2. Step 0: Loading the Package and Selecting Input Files
+
+The analysis begins by loading `socialstigmergy` and locating the chronological text and network files for the 2021 South Africa vaccine dataset.
+
+```{r}
+# remotes::install_github("davidemorselli/socialstigmergy", force = TRUE)
+library(socialstigmergy)
+
+dataDir <- "/home/dmorsell/sync/Articoli/stigmergy/SA_data/"
+files <- dir(dataDir, full.names = TRUE)
+
+text_files <- files[grep("2021_SA_vaccine", files)]
+edge_files <- files[grep("wip", files)]
+
+basename(text_files)
+basename(edge_files)
+```
+
+### Parameter and Variable Breakdown
+
+- `dataDir`: Path to the folder holding all CSV files for the longitudinal study.
+- `dir(dataDir, full.names = TRUE)`: Lists every file in `dataDir` with its full directory path so the functions can read them directly.
+- `text_files <- files[grep("2021_SA_vaccine", files)]`: Selects the four period-level post files (`phase1` through `phase4`). Each text file contains an `author` column (account identifier) and a `text` column (post content).
+- `edge_files <- files[grep("wip", files)]`: Selects the four period-level interaction network files (`phase1_wip.csv` through `phase4_wip.csv`). Each edge file contains `source`, `target`, and `weight` columns representing interactions between accounts.
+- **Chronological alignment**: Both vectors must appear in the exact same time order (`phase1`, `phase2`, `phase3`, `phase4`), because the pipeline compares each wave against the immediately preceding wave.
+
+------------------------------------------------------------------------
+
+## 3. Stage 1: Preparing the Database (`compute_stigmergy_base_db()`)
+
+Stage 1 performs all heavy file reading and counting once, saving a compact `"stigmergy_base"` object and a local `DuckDB` database. Keeping this step separate means later scoring thresholds and read-only permutation tests can run without re-reading millions of raw edges.
+
+```{r, eval=FALSE}
+#| cache: true
+base <- compute_stigmergy_base_db(
+  text_files = text_files,
+  edge_files = edge_files,
+  period_labels = c("P1", "P2", "P3", "P4"),
+  author_col = "author",
+  text_col = "text",
+  from_col = "source",
+  to_col = "target",
+  weight_col = "weight",
+  edge_direction = "retweeter_to_author",
+  db_path = tempfile(fileext = ".duckdb"),
+  temp_dir = tempdir(),
+  memory_limit = "6GB",
+  threads = max(1L, parallel::detectCores() - 1L),
+  keep_db = TRUE,
+  edge_mode = "undirected",
+  unweighted = TRUE,
+  core_network_only = TRUE,
+  include_2hop_via_absent = FALSE,
+  min_edge_weight = 0,
+  max_mediator_deg = 250L,
+  new_adopters_only = TRUE,
+  custom_stopwords = character(0),
+  keep_hashtags = FALSE,
+  drop_rt_prefix_posts = TRUE,
+  min_total_count = 15L,
+  min_users = 5L,
+  normalize_entropy = TRUE,
+  show_progress = FALSE
+)
+
+print(base)
+```
+
+### What Happens Inside Stage 1
+
+1.  **Cleans and counts words**: Splits posts into individual tokens, removes boilerplate retweets and stop-words, and retains words used frequently enough across enough distinct authors to form a clean vocabulary.
+2.  **Tracks word popularity over time**: For each word in each wave, computes its share of total words (`share`) and the fraction of active authors using it (`reach`).
+3.  **Checks network exposure**: Identifies authors who had not yet used a word in the previous wave, checks whether any of their network connections used it in that previous wave, and records whether those exposed authors adopt the word in the current wave.
+4.  **Checks connectivity gains vs. non-users (centrality)**: Computes each author's change in network connection share from wave `u` to `u + 1`, and records sufficient statistics (`n_user`, `sum_user`, `ss_user`, `n_nonuser`, `sum_nonuser`, `ss_nonuser`) comparing authors who used the word in wave `u` against active core non-users in the exact same wave `u`. Subtracting the non-user change inside each wave removes wave-wide shifts in overall network density.
+
+### Parameter Reference
+
+#### Input Files and Wave Labels
+
+- `text_files`: Chronological paths to the text files (at least 3 periods are required).
+- `edge_files`: Chronological paths to the matching network edge files (`NA` or `""` can represent a missing wave).
+- `period_labels`: Short display labels (`"P1"` to `"P4"`) used in tables and plots.
+
+#### Column Names
+
+- `author_col = "author"`: Column name for author IDs in `text_files`.
+- `text_col = "text"`: Column name for post text in `text_files`.
+- `from_col = "source"` and `to_col = "target"`: Endpoint column names in `edge_files`.
+- `weight_col = "weight"`: Optional edge-weight column name (`NULL` if unweighted).
+
+#### Network Rules
+
+- `edge_direction = "retweeter_to_author"`: Defines who influences whom when edges are directional (`"retweeter_to_author"` means `source` interacted with `target`, so `source` was exposed to `target`).
+- `edge_mode = "undirected"`: Treats every tie as mutual (`"undirected"`) rather than one-way (`"directed"`).
+- `unweighted = TRUE`: Converts every surviving edge weight to `1.0` and deduplicates repeated ties within a wave. With `TRUE`, centrality lift measures **breadth** (connecting to more distinct peers relative to non-users); with `FALSE`, it measures **intensity** (deepening existing ties).
+- `core_network_only = TRUE`: Restricts text processing and vocabulary filtering strictly to authors present in the network files. This aligns text growth, reach, entropy, and network metrics onto the exact same connected population so peripheral mass-media chatter does not obscure network coordination.
+- `min_edge_weight = 0`: Keeps every edge with weight strictly greater than `0`. Raising this value filters out weak incidental ties before binarizing.
+- `include_2hop_via_absent = FALSE`: When `FALSE`, counts only direct 1-hop neighbor exposure. Setting `TRUE` adds indirect 2-hop exposure mediated by network nodes absent from the text corpus (up to degree `max_mediator_deg = 250L`).
+
+#### Text Cleaning and Vocabulary Filters
+
+- `new_adopters_only = TRUE`: Excludes authors who already used a word in the immediately preceding wave from being counted as newly exposed or newly adopting in the current wave.
+- `drop_rt_prefix_posts = TRUE`: Drops posts starting with `"RT @"` before counting words so verbatim copy-paste retweets do not inflate word counts.
+- `keep_hashtags = FALSE`: Strips `#` prefixes so `#vaccines` and `vaccines` are counted as the same token.
+- `custom_stopwords = character(0)`: Optional vector of extra words to exclude from the vocabulary.
+- `min_total_count = 15L` and `min_users = 5L`: A word must appear at least 15 times overall and be used by at least 5 distinct authors to enter the valid vocabulary.
+- `normalize_entropy = TRUE`: Scales each author's vocabulary diversity (Shannon entropy) onto a `[0, 1]` range.
+
+#### Database and Hardware Settings
+
+- `db_path`: Location of the `DuckDB` database file created on disk. (In a persistent project script, setting `db_path = "sa_vaccine_base.duckdb"` saves the database in the working folder; `tempfile(fileext = ".duckdb")` keeps the walkthrough self-contained.)
+- `keep_db = TRUE`: Retains the compacted `DuckDB` file on disk after Stage 1 finishes, which is required for running `permute_stigmergy_db()` in Stage 3.
+- `temp_dir`, `memory_limit = "6GB"`, `threads`: Resource limits passed to `DuckDB` for out-of-core processing.
+- `show_progress = FALSE`: Suppresses the 7-step console progress bar for clean document output.
+
+### Interpreting the Output
+
+Printing `base` summarizes the processed dataset:
+
+- **`Periods: 4 (P1, P2, P3, P4) | Mode: undirected (unweighted)`**: Confirms four waves were processed as an unweighted undirected network.
+- **`Posts: 206710 | Edges: 4473537`**: Total posts and network interactions retained for analysis.
+- **`Authors: 9493 | Overlap: 9493 (100.0%)`**: Because `core_network_only = TRUE`, all 9,493 analyzed text authors belong to the network (`100.0%` overlap).
+- **`Vocab: 11386`**: Exactly 11,386 words met the minimum count (`15`) and minimum author (`5`) thresholds.
+- **`Eligible user-waves: 12260`**: Number of author-period pairs eligible to test lagged peer-to-peer adoption across consecutive waves.
+
+Inside `base`, the object stores `meta` (dataset summary), `valid_vocab` (filtered words), `wave_activity` (totals per period), `token_wave_stats` (wave-by-word counts, shares, and reach), `entropy_summary` (vocabulary diversity), `exposure_wave_stats` (exposed vs. unexposed adoption counts), `centrality_stats` (pooled user-minus-non-user connectivity changes), and `centrality_wave_stats` (per-wave sufficient statistics for Welch standard errors). Saving the object with `saveRDS(base, "sa_vaccine_base.rds")` allows instant reloading with `readRDS("sa_vaccine_base.rds")` in later sessions.
+
+------------------------------------------------------------------------
+
+## 4. Stage 2: Scoring Words and Applying Detection Gates (`score_stigmergy()`)
+
+Stage 2 turns the counts in `base` into a composite `stigmergy_score` for each of the 11,386 words and flags candidates that pass all five detection gates.
+
+```{r, include=FALSE}
+library(knitr)
+base <- readRDS("~/sync/Articoli/stigmergy/SA_data/base_core_unw.rds")
+```
+
+```{r}
+res <- score_stigmergy(
+  base = base,
+  early_waves = 1L,
+  late_waves = c(3L, 4L),
+  exposure_mode = "pooled",
+  eb_prior_m = 5.0,
+  cent_prior_m = 0.0,
+  z_cap = 4.0,
+  score_threshold = 1.5,
+  min_lfc = 0.75,
+  min_reach_gain = 0.01,
+  min_exposure_lift = 0.25,
+  min_centrality_lift = 0.0,
+  exposure_cap = 4.0,
+  exposure_gate = "lower_ci"
+)
+
+print(res)
+res$detected_tokens
+```
+
+Inspecting the top 15 words in `res$ranking` alongside the exposure lower confidence bound (`exposure_lift_lo`) and the five pass/fail gates reveals how each filter shapes the final shortlist:
+
+```{r}
+res$ranking |>
+  dplyr::select(
+    "token", "stigmergy_score", "detected", "exposure_lift", "exposure_lift_lo",
+    "pass_score", "pass_lfc", "pass_reach", "pass_exp", "pass_cent"
+  ) |>
+  head(15)
+```
+
+For comparison, `"within_wave"` mode estimates exposure lift inside each wave separately before combining across waves:
+
+```{r}
+res_within <- score_stigmergy(
+  base = base,
+  exposure_mode = "within_wave",
+  exposure_cap = 4.0,
+  exposure_gate = "lower_ci"
+)
+print(res_within)
+res_within$detected_tokens
+```
+
+### How `stigmergy_score` Is Built
+
+For each word, `score_stigmergy()` calculates five metrics:
+
+1.  **Word growth (`log_fold_change`)**: Log2 fold-change in word share from `early_waves` to `late_waves`.
+2.  **Author reach gain (`reach_gain`)**: Change in the proportion of active authors using the word (`late_reach - early_reach`).
+3.  **Temporal trend (`trend_cor`)**: Correlation between word share and wave index (`1` to `4`), rewarding steady upward growth.
+4.  **Peer-to-peer exposure lift (`exposure_lift`)**: Log2 relative risk comparing adoption rates among network-exposed non-users versus unexposed non-users, symmetrically capped at `[-exposure_cap, +exposure_cap]` (with uncapped values preserved in `exposure_lift_raw`) and paired with a delta-method 95% confidence interval (`exposure_lift_lo`, `exposure_lift_hi`).
+5.  **Centrality lift (`centrality_lift`)**: Average change in network connectivity share from wave `u` to `u + 1` for authors who used the word in wave `u` minus the average change among active core non-users in the same wave `u` (with Welch standard error `cent_se` and 95% bounds `cent_ci_lo`, `cent_ci_hi`).
+
+Each metric is standardized into a z-score (standard deviations above or below the vocabulary mean), capped at `[-z_cap, +z_cap]`, and averaged into `stigmergy_score`.
+
+### Parameter Reference
+
+- `base`: The `"stigmergy_base"` object from Stage 1.
+- `early_waves = 1L` and `late_waves = c(3L, 4L)`: Defines Wave 1 (`P1`) as the early baseline and Waves 3–4 (`P3`, `P4`) as the late comparison period. Leaving `late_waves = NULL` automatically selects the last two waves when there are 4 or more waves.
+- `exposure_mode`:
+  - **`"pooled"`** *(default)*: Pools exposure and adoption counts across all waves into a single Empirical Bayes ratio, maximizing sample size per word.
+  - **`"within_wave"`**: Computes exposure lift and its delta-method variance separately inside each wave and combines waves by inverse-variance weighting. Comparing exposed and unexposed authors within the same period prevents early-peaking topics from creating artificial negative lifts in later waves.
+- `eb_prior_m = 5.0`: Empirical Bayes shrinkage strength. Pulls exposed and unexposed adoption rates toward the word's overall base rate using 5 pseudo-observations.
+- `exposure_cap = 4.0`: Symmetric log2 cap (`2^4 = 16x` relative risk) applied to `exposure_lift` (used in `z_exp`) and to `exposure_lift_lo` / `exposure_lift_hi`, while storing the uncapped ratio in `exposure_lift_raw`. Setting `NULL` or `Inf` disables capping. Without capping, rare words with tiny base rates can produce extreme ratios even after Empirical Bayes smoothing.
+- `exposure_gate = "lower_ci"`: Controls how `pass_exp` is evaluated. The default `"lower_ci"` requires the lower 95% confidence bound `exposure_lift_lo >= min_exposure_lift`, filtering out noisy small-sample spikes; `"point"` evaluates the capped point estimate `exposure_lift >= min_exposure_lift`.
+- `cent_prior_m = 0.0`: Optional shrinkage prior pulling small-sample `centrality_lift_raw` differences toward zero via `n_cent_obs / (n_cent_obs + cent_prior_m)` (`0.0` applies no extra shrinkage).
+- `z_cap = 4.0`: Caps each standardized component at `±4.0` standard deviations before averaging so no single skewed metric dominates `stigmergy_score`.
+- **Five Detection Gates** (a word is marked `detected = TRUE` only when **all five** gates evaluate to `TRUE`):
+  - `score_threshold = 1.5`: Minimum `stigmergy_score` (`+1.5` SD above the vocabulary average).
+  - `min_lfc = 0.75`: Minimum log2 fold-change in word share.
+  - `min_reach_gain = 0.01`: Minimum `+1` percentage point increase in active-author reach, filtering out spam or tiny cliques.
+  - `min_exposure_lift = 0.25`: Minimum log2 relative risk threshold (`2^0.25 ≈ 1.19`, meaning exposed non-users are at least ~19% more likely to adopt the word—evaluated on `exposure_lift_lo` when `exposure_gate = "lower_ci"`).
+  - `min_centrality_lift = 0.0`: Minimum excess connectivity gain relative to same-wave non-users. Note that `min_centrality_lift` is specified in **raw share units**, whereas summary tables and plots multiply centrality lift by `1,000`.
+
+### Interpreting the Output on the SA Vaccine Dataset
+
+General score benchmarks:
+
+- **`stigmergy_score > 1.5`**: Strong multi-dimensional candidate well above the vocabulary average.
+- **`stigmergy_score` near `0`**: Typical background word with no unusual coordination.
+- **`stigmergy_score < 0`**: Declining or below-average word.
+
+Inspecting the 11,386-word SA vaccine results illustrates how same-wave centrality comparison, exposure capping, and the 95% lower-bound gate sharpen signal detection:
+
+- **Eliminating wave-level centrality bias**: Comparing a user only against their own all-wave average previously caused the vocabulary baseline (`x 1,000`) to flip sign from wave to wave (`+0.024` in `P1`, `-0.025` in `P2`, `+0.025` in `P3`) because wave-level network participation shifts over time. Subtracting active non-users in the same wave stabilizes per-wave vocabulary medians near zero (`-0.017` in `P1`, `-0.012` in `P2`, `-0.021` in `P3`; overall median `-0.020`), narrowing `pass_cent` from `5,916` to `4,068` words while keeping genuine coordination signals clearly positive (such as `vaxed` `+0.087`, `natural_immunity` `+0.086`, `unvaxed` `+0.068`, `boosters` `+0.067`, `mandate` `+0.051`, `mandates` `+0.051`, `unvaxxed` `+0.025`, and `vaxxed` `+0.024`).
+- **Taming small-sample exposure explosions (`exposure_cap` and `exposure_gate = "lower_ci"`)**: Before capping and confidence gating, `1,480` words in within-wave mode (and `59` in pooled mode) had raw exposure lifts above `5.0` despite a median of roughly 20 users. With `exposure_cap = 4.0` and `exposure_gate = "lower_ci"`, zero words exceed `4.0`, the vocabulary median `exposure_lift_lo` sits at `-1.097` (pooled) and `-3.312` (within-wave), and `pass_exp` tightens from `5,517` to `917` words in pooled mode and from `5,985` to `340` words in within-wave mode.
+- **Detected stigmergic words (`detected = TRUE`)**:
+  - In **`"pooled"` mode**, **11 tokens** pass all five gates simultaneously (`mandates`, `unvaxxed`, `fully_vaxxed`, `vaxxed`, `unvaxed`, `vaxed`, `unvaccinated`, `natural_immunity`, `boosters`, `mandate`, `vax`). Every one of these terms expanded broadly across authors, spread through prior-wave neighbor exposure with `exposure_lift_lo >= 0.25`, and gained connectivity relative to non-users.
+  - In **`"within_wave"` mode**, requiring `exposure_lift_lo >= 0.25` after splitting counts across individual waves isolates the **2 sharpest within-wave signals** (`unvaxed`, with `exposure_lift = 1.200` and `exposure_lift_lo = 0.345`; and `vaxed`, with `exposure_lift = 1.312` and `exposure_lift_lo = 0.529`). Broader terms like `unvaxxed` retain substantial point lifts (`exposure_lift = 0.698`, `exposure_lift_lo = 0.218`) just shy of `0.25` on the strict within-wave lower bound (switching to `exposure_gate = "point"` recovers all 9 within-wave candidates: `unvaxxed`, `mandates`, `fully_vaxxed`, `vaxxed`, `unvaxed`, `vaxed`, `natural_immunity`, `boosters`, `mandate`).
+- **Outside broadcast shocks (`pass_exp = FALSE`)**: `omicron` ranks near the top on text growth (`stigmergy_score ≈ 1.87`, `log_fold_change ≈ 12.69`, `reach_gain ≈ +13.4` percentage points across 1,509 users), yet is rejected (`detected = FALSE`) because `exposure_lift = 0` and `exposure_lift_lo = NA` (`pass_exp = FALSE`). Authors adopted `omicron` simultaneously from breaking news rather than from prior-wave network neighbors.
+- **Small-clique jargon (`pass_reach = FALSE`, often `pass_exp = FALSE`)**: Niche slogans such as `saynotovaccinemandate` (17 users), `graphene` (17 users), `novaccinemandates` (31 users), and `dompass` (52 users) exhibit large uncapped within-wave ratios (`exposure_lift_raw` between `3.10` and `10.32`), which are clamped at `4.0` and mostly fail `exposure_lift_lo >= 0.25` alongside failing `pass_reach` (`reach_gain < 0.01`).
+- **Campaign or declining-connectivity terms (`pass_cent = FALSE`)**: Terms such as `delta` (`centrality_lift * 1000 = -0.046`), `fully_vaccinated` (`-0.020`), and `vaccinatetosavesouthafrica` (`-0.037`) grow in volume and reach, but users lose connection share relative to same-wave non-users, failing `pass_cent`.
+
+------------------------------------------------------------------------
+
+## 5. Stage 3: Summary Tables and Diagnostic Dashboard (`summary()`, `plot_stigmergy_dashboard()`)
+
+Stage 3 prints a compact table of the highest-scoring tokens and renders a multi-panel diagnostic dashboard. Setting `plot = FALSE` inside `summary()` keeps the printed table separate from the figure chunk.
+
+```{r}
+summary(res, plot = FALSE, top_n = 15)
+```
+
+```{r}
+#| fig-width: 11
+#| fig-height: 8
+plot_stigmergy_dashboard(res, print_plots = TRUE)
+```
+
+### Parameter Reference
+
+- `summary(object, plot = FALSE, top_n = 15)`:
+  - `object`: The `"empirical_stigmergy"` object from Stage 2 (or Stage 3 permutation).
+  - `plot`: Whether to automatically print the dashboard (`FALSE` here so the figure renders in its own chunk).
+  - `top_n`: Number of top-ranked words to display in the summary table.
+- `plot_stigmergy_dashboard(obj, print_plots = TRUE)` (also callable as `plot(res)`):
+  - `obj`: The `"empirical_stigmergy"` object from `score_stigmergy()` or `permute_stigmergy_db()`.
+  - `print_plots = TRUE`: Prints the combined multi-panel dashboard and invisibly returns the list of `ggplot` objects (`detection`, `network`, `adoption`, `entropy`, and `permutation`).
+
+### Interpreting the Output
+
+#### Summary Table Columns
+
+- `token`, `stigmergy_score`, `detected`: Word label, composite score, and whether all five gates passed.
+- `total_users`: Total distinct authors who used the word across all waves.
+- `log_fold_change` and `reach_gain`: Growth in word share (log2 scale) and active-author reach (proportion).
+- `exposure_lift`, `exposure_lift_lo`, and `exposure_lift_within`: Active capped exposure lift, its lower 95% confidence bound, and the uncapped within-wave exposure lift for side-by-side comparison.
+- `centrality_lift`: Excess change in connection share compared with non-users in the same wave, **multiplied by `1,000` before rounding** to three decimal places so true values (for example, `0.051` for `mandates`, `0.087` for `vaxed`, or `0.470` for `4thwave`) display accurately instead of rounding down to zero.
+- `n_cent_obs`: Number of user-period transitions contributing to `centrality_lift`.
+
+#### The Four Standard Dashboard Panels
+
+1.  **Empirical Stigmergy Detection (Growth vs. Reach)**: Plots `Word Growth (Log2 Fold-Change)` against `Author Reach Gain (% pts)`. Orange points (`Detected Signal`) sit in the upper-right region—growing in both volume and author breadth rather than being repeated by a few accounts.
+2.  **Network-Mediated Convergence vs. Lagged Centrality Lift**: Plots `Peer-to-Peer Spread` against `Gain in Connections vs. Non-Users (x 1,000)`. Words to the right of the vertical zero line spread through peer ties; words above the horizontal zero line outpace non-users in gaining network connections in the following period.
+3.  **Diffusion Across Periods**: Tracks `Active Authors Using Word (%)` from `P1` to `P4` for the top detected signals (solid colored lines) alongside top non-detected background words (dashed gray lines).
+4.  **Author-Level Vocabulary Entropy**: Tracks mean `Vocabulary Diversity (0-1)` (± 1 SD) per wave relative to overall corpus entropy (`H(W) = 0.819`), showing whether authors' language narrows or broadens across periods.
+
+------------------------------------------------------------------------
+
+## 6. Permutation Null Test (`permute_stigmergy_db()`)
+
+Even when a word spreads among connected authors and coincides with higher connectivity, part of that pattern could arise mechanically if prolific writers or highly connected hubs happen to talk more during surging waves. `permute_stigmergy_db()` tests whether each word's observed network exposure lift and centrality lift exceed what would arise by chance when author activity and network structure are held fixed.
+
+```{r, eval=FALSE}
+res_perm <- permute_stigmergy_db(
+  obj = res,
+  n_perm = 200L,
+  tokens = NULL,
+  seed = 42L,
+  show_progress = TRUE,
+  degree_strata = TRUE,
+  threads = max(1L, parallel::detectCores() - 1L)
+)
+
+head(res_perm$permutation$results, 15)
+summary(res_perm, plot = FALSE, top_n = 15)
+```
+
+```{r, eval=FALSE}
+#| fig-width: 11
+#| fig-height: 6
+plots_perm <- plot_stigmergy_dashboard(res_perm, print_plots = TRUE)
+```
+
+### What Holding Activity and Network Degree Fixed Means in Plain Language
+
+Inside each time period (`P1` through `P4`), `permute_stigmergy_db()` groups authors into matching strata based on two quantities:
+
+1.  **Exact writing activity**: The exact number of distinct vocabulary words an author used in that period.
+2.  **Similar network degree** (when `degree_strata = TRUE`): The same `floor(log2(1 + degree))` connection-count bracket in that period.
+
+In each permutation shuffle, complete word sets are swapped randomly among authors inside the same stratum. As a result:
+
+- **The social network never changes**: Every tie and every author's connection count remain identical to the real data.
+- **Author activity and word popularity never change**: Every author still posts the exact same number of distinct words per period, and every word is still used by the exact same number of authors per period.
+- **Only the alignment between specific words and network position is broken**: Shuffled word sets determine which words neighbors "spoke" in period `u` (testing exposure at `u + 1`) and which authors "used" the word in period `u` (testing connectivity gain from `u` to `u + 1`), evaluated with the exact same estimators used by `score_stigmergy()`.
+
+**What the null controls—and what it does not**: This null model removes mechanical confounding from prolific authors, hub connectedness, and wave-wide volume surges. It does *not* remove shared topical communities (homophily) or simultaneous reactions among friends to an outside event beyond activity and degree; a significant p-value therefore confirms genuine network alignment of the word beyond activity and degree effects, rather than proving isolated causal persuasion on its own.
+
+### Parameter Reference
+
+- `obj`: A scored `"empirical_stigmergy"` object whose Stage 1 `DuckDB` database was kept on disk (`keep_db = TRUE`). Opened strictly in read-only mode.
+- `n_perm = 200L`: Number of random within-stratum shuffles used to build the null distribution (`200L` gives a minimum one-sided p-value of `1 / 201 ≈ 0.0050`).
+- `tokens = NULL`: Subset of words to test. `NULL` (default) tests all `detected_tokens` plus the top `50` words by `stigmergy_score`. Passing `"all"` tests the entire vocabulary; passing a character vector tests a custom word list.
+- `seed = 42L`: Optional integer seed making parallel shuffles completely reproducible while restoring the session's random-number state upon completion.
+- `show_progress = TRUE`: Displays a live progress bar with estimated time remaining across permutation batches (`FALSE` runs silently for batch reports).
+- `degree_strata = TRUE`: When `TRUE` (default), swaps word sets only among authors matching on both period activity and log2 degree bin; when `FALSE`, stratifies by exact period activity alone.
+- `threads = max(1L, parallel::detectCores() - 1L)`: Number of parallel worker processes on Unix-like systems (falling back automatically to `1L` on Windows or tiny runs).
+
+### Interpreting Permutation Output and the SA Benchmark Results
+
+Running `permute_stigmergy_db()` populates `res_perm$permutation$results` and joins four p-value columns onto `res_perm$ranking`:
+
+- `exp_obs_perm`, `exp_null_mean`, `exp_null_lo`, `exp_null_hi`: Observed one-hop exposure lift alongside the permutation null mean and 95% null interval (2.5th to 97.5th percentiles).
+- `p_exp` and `p_exp_fdr`: One-sided upper p-value `(1 + sum(null >= obs)) / (n_perm + 1)` and Benjamini-Hochberg false-discovery-rate (FDR) adjusted p-value across all tested words.
+- `cent_obs_perm`, `cent_null_mean`, `cent_null_lo`, `cent_null_hi`, `p_cent`, `p_cent_fdr`: Matching observed value, 95% null interval, raw p-value, and BH-adjusted FDR value for centrality lift versus non-users.
+- **Fifth Dashboard Panel (`plots_perm$permutation`)**: Plots each top word's observed lift as a colored dot (`#d95f02` orange for `FDR < 0.05`, `#2c7fb8` blue for `Raw p < 0.05`, gray for `n.s.`) against its horizontal 95% gray null bar (`null_lo` to `null_hi`) across two side-by-side facets (`EB Exposure Lift` and `Gain in Connections vs. Non-Users (x 1,000)`).
+
+On the 2021 SA vaccine dataset (`n_perm = 200L`, `seed = 42L`, 50 top/detected words tested, ~9.1 seconds on 7 threads in pooled mode and ~16.2 seconds in within-wave mode):
+
+- **Why the null baseline is positive for surging words**: Across a random sample of 300 vocabulary words, median `exp_null_mean` sits near zero (`0.019` pooled, `0.167` within-wave). Among the top 50 rapidly surging words, however, median `exp_null_mean` rises to `1.267` (pooled) and `1.401` (within-wave) because heavy Wave 3–4 volume growth combined with hub activity creates substantial baseline overlap even when word sets are shuffled randomly. The permutation test directly subtracts out that activity-and-degree baseline.
+- **Exposure significance among detected words**: In pooled mode, **4 of the 11** detected tokens beat their activity-and-degree null at `p_exp < 0.05` (`natural_immunity` at `p_exp = 0.0050`, `vax` at `p_exp = 0.0199`, `vaxed` at `p_exp = 0.0249`, and `unvaxxed` at `p_exp = 0.0398`), with `natural_immunity` (`obs = 0.913` vs. `null_mean = 0.466`, `p_exp_fdr = 0.0498`) clearing the strict multiple-testing threshold `p_exp_fdr < 0.05`. In within-wave mode, `vaxed` likewise exceeds its null (`obs = 1.312` vs. `null_mean = 0.876`, `p_exp = 0.0398`).
+- **Centrality significance among detected words**: In pooled mode, **5 of the 11** detected tokens show raw `p_cent < 0.05` above the activity-and-degree null (`vaxed` `+0.087` vs. null `+0.034`, `p_cent = 0.0050`; `vax` `+0.035` vs. `+0.009`, `p_cent = 0.0050`; `mandates` `+0.051` vs. `+0.021`, `p_cent = 0.0100`; `unvaccinated` `+0.039` vs. `+0.022`, `p_cent = 0.0100`; and `natural_immunity` `+0.086` vs. `+0.050`, `p_cent = 0.0199`, with minimum `p_cent_fdr = 0.0995` at `B = 200`; in within-wave mode `vaxed` similarly reaches `p_cent = 0.0050`, `p_cent_fdr = 0.0711`). Increasing `n_perm` (for example to `1000L`) provides finer p-value resolution when testing larger token sets.
+
+------------------------------------------------------------------------
+
+## 7. Stage 4: Deep-Dive Diagnostics (`inspect_decay_cloud()`, `inspect_high_centrality_candidates()`)
+
+Stage 4 provides two diagnostic functions for inspecting "gray-pattern" words that did not behave like textbook detections. Both functions return a **list** containing `$table` (a tibble of matching tokens), `$tokens` (character vector of top matches), and `$plots` / `$plot` (`ggplot` objects).
+
+### Auditing the Negative Pooled-Lift Cloud (`inspect_decay_cloud()`)
+
+```{r}
+#| fig-width: 11
+#| fig-height: 5
+decay_audit <- inspect_decay_cloud(
+  obj = res,
+  max_pooled_lift = -3.0,
+  top_n = 20L,
+  plot = TRUE
+)
+
+head(decay_audit$table, 10)
+```
+
+#### Parameters Explained
+
+- `obj = res`: Scored `"empirical_stigmergy"` object.
+- `max_pooled_lift = -3.0`: Selects all words with `exposure_lift_pooled <= -3.0` for the negative cloud audit.
+- `top_n = 20L`: Number of most-negative tokens to include in `$tokens` and the wave-by-wave `$wave_detail` table.
+- `plot = TRUE`: Displays the side-by-side comparison of pooled vs. within-wave lift and the period trajectories of the most negative tokens.
+
+#### Interpreting the Output
+
+**Pooled-wave decay artifact (Simpson's Paradox)**: Topics that spike early and disappear later (for example, `alcoholban` or `strand` peaking in `P1`, or `corrected` and `world_cup` peaking in `P3`) accumulate many exposed neighbors during the peak wave who almost never adopt the word in the following wave. When waves are pooled together, `exposure_lift_pooled` plunges below `-10`. Simpson's Paradox occurs when a grouping variable—here, time (the wave)—is strongly correlated with both the predictor (exposure) and the outcome (adoption), reversing or fabricating a relationship once groups are merged:
+
+- Unexposed user-periods are concentrated in the active spike wave (when adoption is high).
+- Exposed user-periods are concentrated in the quiet post-spike wave (when adoption has already crashed). Pooling mixes those two periods together and attributes the drop in adoption to being exposed, when the real cause was simply the topic fading over time.
+
+**Confirmation via `exposure_lift_within`**: In the left plot and `$table`, words whose `exposure_lift_within` moves sharply back toward `0` (such as `strand` snapping to `0.000` or `corrected` moving from `-10.527` to `-0.486`) confirm that the extreme negative pooled value was a wave-timing decay artifact rather than active social avoidance:
+
+- *Wave-timing decay artifact* (pooled $\ll 0$, within $\approx 0$): Inside any given period, exposed and unexposed peers adopted at nearly the same rate. The negative pooled score is a mechanical echo of a short-lived topic dying out before the next wave.
+- *True social avoidance* (within $\ll 0$): Genuine avoidance means that within the exact same active wave, authors connected to someone who used the word systematically adopt it less often than unconnected authors. When a token jumps from `-10` on the pooled x-axis up toward `0` on the within-wave y-axis in `inspect_decay_cloud()`, it can be safely classified as an ephemeral news burst rather than a socially repelling cue.
+
+### Auditing High-Centrality Non-Detected Candidates (`inspect_high_centrality_candidates()`)
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+hi_cent <- inspect_high_centrality_candidates(
+  obj = res,
+  min_cent_x1k = 0.40,
+  min_exp = 0.0,
+  min_cent_obs = 5L,
+  top_n = 25L,
+  plot = TRUE
+)
+
+head(hi_cent$table, 10)
+```
+
+#### Parameters Explained
+
+- `obj = res`: Scored `"empirical_stigmergy"` object.
+- `min_cent_x1k = 0.40`: Minimum connectivity gain versus same-wave non-users (scaled `x 1,000`) to qualify as a high-centrality candidate.
+- `min_exp = 0.0`: Requires strictly positive capped peer-to-peer exposure lift (`exposure_lift > 0`).
+- `min_cent_obs = 5L`: Requires at least 5 lagged user-period observations (`n_cent_obs >= 5`) to filter out single-author anomalies.
+- `top_n = 25L`: Maximum number of candidates shown on the precision plot and in `$tokens`.
+- `plot = TRUE`: Plots sample size (`n_cent_obs` on a log10 axis) against `cent_x1k` (`Gain in Connections vs. Non-Users x 1,000`) with `± 1.96 SE` error bars.
+
+#### Interpreting the Output
+
+- **`failed_gates`**: Lists the exact gate(s) that kept each high-centrality word out of `res$detected_tokens` (24 candidates in pooled mode, 21 in within-wave mode). For instance, in pooled mode `naughty` (`stigmergy_score = 1.641`, `cent_x1k = 0.563`) fails only `reach_gain` (11 total users), whereas `mnths` (`cent_x1k = 0.578`) and `newsworthy` (`cent_x1k = 0.528`) fail `reach_gain + exp_lift` because small user counts widen their 95% exposure confidence intervals (`exposure_lift_lo < 0.25`).
+- **Error bars vs. sample size**: Candidates further to the right (larger `n_cent_obs`) with narrow `± 1.96 SE` error bars staying clearly above `0` (such as `inactive` with `cent_x1k = 0.787 ± 1.96 * 0.059`, or `advert` with `n_cent_obs = 13`) represent more reliable connectivity gains relative to non-users, whereas candidates with wide error bars crossing `0` reflect small-sample uncertainty.

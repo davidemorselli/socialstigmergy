@@ -39,8 +39,8 @@
 #'   connected pair counts once. Because `exposure_lift` only checks whether a
 #'   tie exists, this mainly changes `centrality_lift`: `TRUE` measures
 #'   **breadth** (whether using a word connects an author to more distinct peers
-#'   next period), while `FALSE` measures **intensity** (whether using a word
-#'   deepens existing ties).
+#'   next period compared with non-users in the same wave), while `FALSE`
+#'   measures **intensity** (whether using a word deepens existing ties).
 #' @param core_network_only Logical; if `TRUE` (default), restricts text
 #'   processing, vocabulary filtering, share growth, reach, and entropy strictly
 #'   to authors who appear in the network files, skipping peripheral authors
@@ -53,7 +53,7 @@
 #' @param min_edge_weight Numeric minimum raw edge weight filter (strictly
 #'   greater than `min_edge_weight`) applied while streaming edge files into
 #'   DuckDB, **before** `unweighted = TRUE` converts weights to `1.0`. At `0`
-#'   (default), every positive edge is kept. Raising it (e.g., to `1.5` or your
+#'   (default), every positive edge is kept. Raising it (e.g., to `1.5` or the
 #'   median edge weight) prunes weak or incidental ties before binarizing,
 #'   reducing noise, database size, and runtime.
 #' @param max_mediator_deg Integer upper bound on mediator degree when
@@ -89,8 +89,16 @@
 #'   \item{M_elig_wave}{Tibble of eligible user-wave counts for exposure.}
 #'   \item{exposure_wave_stats}{Compact wave-by-token exposure and adoption
 #'     counts used by [score_stigmergy()].}
-#'   \item{centrality_stats}{Token-level lagged centrality lift means, SDs, and
-#'     observation counts.}
+#'   \item{centrality_stats}{Token-level lagged centrality difference:
+#'     `centrality_lift_raw` is the difference, pooled across waves with
+#'     weights `n_user`, between the mean change in centrality share
+#'     (`u` to `u + 1`) of users of the token at wave `u` and that of non-users
+#'     (overlap users active in text at `u` who did not use it). `n_cent_obs`
+#'     is the number of user observations; `cent_sd` satisfies
+#'     `cent_se = cent_sd / sqrt(n_cent_obs)`.}
+#'   \item{centrality_wave_stats}{Per token-wave sufficient statistics
+#'     (`n_user`, `sum_user`, `ss_user`, `n_nonuser`, `sum_nonuser`,
+#'     `ss_nonuser`) of that change, used for Welch-style standard errors.}
 #' }
 #'
 #' @seealso [score_stigmergy()], [permute_stigmergy_db()]
@@ -591,17 +599,47 @@ compute_stigmergy_base_db <- function(
       FROM grid;
     ")
 
-    centrality_stats <- tibble::as_tibble(DBI::dbGetQuery(con, sprintf("
-      SELECT u.token,
-             COUNT(*) AS n_cent_obs,
-             AVG(c.cent_dev) AS centrality_lift_raw,
-             COALESCE(STDDEV_SAMP(c.cent_dev), 0.0) AS cent_sd
-      FROM user_tok_wave u
-      INNER JOIN overlap_users o ON o.user_id = u.user_id
-      INNER JOIN user_cent_panel c ON c.wave = u.wave + 1 AND c.user_id = u.user_id
-      WHERE u.wave + 1 <= %d
-      GROUP BY u.token;
-    ", as.integer(T_waves))))
+    # Own-baseline outcome: d = cent_share(u+1) - cent_share(u) for overlap users
+    # active in text at wave u. Differencing against the user's own wave-u share
+    # cancels the wave level (which flips sign when the all-wave mean is used,
+    # because many users have zero edges in a given wave) and the user's
+    # stable popularity. Users of token t at u are compared with NON-users of t
+    # at u from the same population (active_uw_text x overlap_users) and the
+    # same wave. Non-user sums come from wave totals minus user sums (no
+    # token x user cross join).
+    DBI::dbExecute(con, sprintf("
+      CREATE TABLE user_cent_delta AS
+      SELECT a.wave, a.user_id, c2.cent_share - c1.cent_share AS d
+      FROM active_uw_text a
+      INNER JOIN overlap_users o ON o.user_id = a.user_id
+      INNER JOIN user_cent_panel c1 ON c1.wave = a.wave AND c1.user_id = a.user_id
+      INNER JOIN user_cent_panel c2 ON c2.wave = a.wave + 1 AND c2.user_id = a.user_id
+      WHERE a.wave + 1 <= %d;
+    ", as.integer(T_waves)))
+
+    centrality_wave_stats <- tibble::as_tibble(DBI::dbGetQuery(con, "
+      WITH tot AS (
+        SELECT wave, COUNT(*) AS n_all, SUM(d) AS s_all, SUM(d * d) AS ss_all
+        FROM user_cent_delta GROUP BY wave
+      ),
+      usr AS (
+        SELECT u.token, u.wave, COUNT(*) AS n_user, SUM(c.d) AS sum_user, SUM(c.d * c.d) AS ss_user
+        FROM user_tok_wave u
+        INNER JOIN user_cent_delta c ON c.wave = u.wave AND c.user_id = u.user_id
+        GROUP BY u.token, u.wave
+      )
+      SELECT usr.token, usr.wave,
+             CAST(usr.n_user AS DOUBLE) AS n_user, usr.sum_user, usr.ss_user,
+             CAST(tot.n_all - usr.n_user AS DOUBLE) AS n_nonuser,
+             tot.s_all - usr.sum_user AS sum_nonuser,
+             tot.ss_all - usr.ss_user AS ss_nonuser
+      FROM usr INNER JOIN tot ON tot.wave = usr.wave
+      ORDER BY usr.token, usr.wave;
+    "))
+
+    # Pooled difference (users minus non-users), weighted across waves by n_user.
+    centrality_stats <- .centrality_diff_from_stats(centrality_wave_stats, cent_prior_m = 0) |>
+      dplyr::select("token", "n_cent_obs", "centrality_lift_raw", "cent_sd")
 
     if (nrow(centrality_stats) == 0L) has_cent_lift <- FALSE
   } else {
@@ -610,6 +648,10 @@ compute_stigmergy_base_db <- function(
       n_cent_obs = 0L,
       centrality_lift_raw = 0,
       cent_sd = 0
+    )
+    centrality_wave_stats <- tibble::tibble(
+      token = character(0), wave = integer(0), n_user = numeric(0), sum_user = numeric(0),
+      ss_user = numeric(0), n_nonuser = numeric(0), sum_nonuser = numeric(0), ss_nonuser = numeric(0)
     )
   }
 
@@ -651,7 +693,8 @@ compute_stigmergy_base_db <- function(
     entropy_summary = entropy_summary,
     M_elig_wave = M_elig_wave,
     exposure_wave_stats = exposure_wave_stats,
-    centrality_stats = centrality_stats
+    centrality_stats = centrality_stats,
+    centrality_wave_stats = centrality_wave_stats
   )
 
   class(base_obj) <- "stigmergy_base"

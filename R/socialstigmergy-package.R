@@ -5,62 +5,65 @@
 #' text-stream simulations.
 #'
 #' @details
-#' This package looks for **stigmergic words**—words, phrases, or slogans that
-#' act like social "breadcrumbs" coordinating how a community talks. In simple
-#' terms, it hunts for words that grow quickly, spread to more authors, catch
-#' on through social connections, and reward the people who use them with more
-#' attention in the next time period.
+#' This package identifies **stigmergic words** -- words, phrases, or slogans
+#' that act like shared environmental traces coordinating how a community talks.
+#' It detects words that grow in volume, expand across distinct authors, spread
+#' through prior-period network connections, and coincide with gains in network
+#' connectivity compared with non-users in the same period.
 #'
 #' ## Empirical Detection Pipeline (Step by Step)
 #'
 #' - **Stage 1: Heavy Lifting & Data Preparation (`compute_stigmergy_base_db()`)**
-#'   Because social media datasets can be huge, this step uses a fast on-disk
-#'   database (DuckDB) to process your raw files **once** and save a compact
-#'   summary:
-#'   1. *Load the social network:* Reads who interacted with or retweeted whom
-#'      in each time period, cleans usernames, and optionally filters out weak
-#'      ties (`min_edge_weight`) or focuses on the connected core network
-#'      (`core_network_only`).
-#'   2. *Clean posts & extract words:* Removes links, `@mentions`, symbols,
-#'      and common filler words, keeping only words used often enough to be
-#'      meaningful.
-#'   3. *Measure language variety & word popularity:* Tracks how varied each
-#'      author's vocabulary is (entropy) and calculates each word's share of
-#'      the conversation and author reach in every period.
-#'   4. *Track social spread across periods:* Checks whether people connected
-#'      to someone who used a word in one period are more likely to start using
-#'      it themselves in the next period.
-#'   5. *Track popularity boosts:* Checks whether using a word in one period is
-#'      followed by a boost in an author's network attention in the next period,
-#'      compared against that same author's own personal average.
-#'   6. *Shrink the database:* Drops temporary scratch tables and returns a
-#'      lightweight summary object you can save and reuse anytime.
+#'   Processes raw longitudinal files **once** in an on-disk DuckDB database and
+#'   saves a compact summary object:
+#'   1. *Load the social network:* Reads period-level interaction ties, cleans
+#'      account identifiers, and optionally prunes weak ties (`min_edge_weight`)
+#'      or restricts analysis to the connected core (`core_network_only`).
+#'   2. *Clean posts & extract words:* Removes links, `@mentions`, symbols, and
+#'      stop-words, retaining words that meet minimum count and author thresholds.
+#'   3. *Measure language variety & word popularity:* Tracks author-level
+#'      vocabulary diversity (Shannon entropy) and computes word share and
+#'      active-author reach in every period.
+#'   4. *Track social spread across periods:* Records whether non-users exposed
+#'      to a word through prior-period neighbors adopt it in the current period
+#'      more often than unexposed non-users.
+#'   5. *Track connectivity gains vs. non-users:* Compares each author's change
+#'      in network connectivity share (`u` to `u + 1`) between authors who used
+#'      the word at period `u` and active core non-users in the same period.
+#'   6. *Compact the database:* Drops scratch tables while keeping the compact
+#'      tables required for downstream read-only permutation tests.
 #'
-#' - **Stage 2: Fast Scoring & Flagging Signals (`score_stigmergy()`)**
-#'   Runs in under a second on the Stage 1 summary so you can freely adjust
-#'   thresholds:
-#'   1. *Growth & trend:* Compares early vs. late periods for share growth,
-#'      reach gain, and steady upward trend.
-#'   2. *Social spread score:* Compares adoption rates between connected
-#'      (exposed) and unconnected (unexposed) users, with a small-sample safety
-#'      cushion (`eb_prior_m`). You can compare all periods pooled together or
-#'      within each period separately (`within_wave`).
-#'   3. *Overall score & hurdles:* Combines all five metrics (capped by
-#'      `z_cap` so one extreme metric cannot hijack the ranking) into
-#'      `stigmergy_score`, flagging a word as detected only if it clears every
-#'      hurdle at once (`score_threshold`, `min_lfc`, `min_reach_gain`,
-#'      `min_exposure_lift`, `min_centrality_lift`).
+#' - **Stage 2: Fast Scoring & Detection Gates (`score_stigmergy()`)**
+#'   Runs in milliseconds on the Stage 1 summary:
+#'   1. *Growth & trend:* Compares early vs. late periods for word share growth,
+#'      reach gain, and monotonic upward trend.
+#'   2. *Capped exposure lift & confidence intervals:* Computes Empirical Bayes
+#'      log2 relative risk (`eb_prior_m`) under `"pooled"` or `"within_wave"`
+#'      mode, applies a symmetric cap (`exposure_cap`, default `4.0`) to tame
+#'      small-sample ratio spikes, and computes delta-method 95% confidence
+#'      bounds (`exposure_lift_lo`, `exposure_lift_hi`).
+#'   3. *Composite score & five gates:* Combines standardized, winsorized
+#'      components (`z_cap`) into `stigmergy_score` and flags a word as
+#'      `detected` only when all five gates pass simultaneously -- requiring the
+#'      lower 95% exposure bound `exposure_lift_lo >= min_exposure_lift` by
+#'      default (`exposure_gate = "lower_ci"`).
 #'
-#' - **Stage 3: Charts, Summaries & Diagnostic Explorers**
-#'   - `plot_stigmergy_dashboard()`: Draws four diagnostic charts (Growth vs.
-#'     Reach, Social Spread vs. Popularity Boost, Adoption Over Time, and
-#'     Vocabulary Variety Over Time).
-#'   - `summary()`: Prints a readable overview table and displays the dashboard.
-#'   - `inspect_decay_cloud()`: Audits words with strongly negative pooled
-#'     scores to check whether they are short-lived fads (Simpson's Paradox).
-#'   - `inspect_high_centrality_candidates()`: Audits non-detected "near-miss"
-#'     words that show strong popularity boosts, listing which hurdle(s)
-#'     disqualified them.
+#' - **Stage 3: Permutation Null Test (`permute_stigmergy_db()`)**
+#'   Tests whether observed exposure and centrality lifts exceed chance under a
+#'   null model that holds the network (every tie and author degree) and each
+#'   author's period activity (distinct vocabulary words used) fixed, shuffling
+#'   token sets across authors within activity-by-degree strata per period.
+#'
+#' - **Stage 4: Summaries, Dashboard & Diagnostic Explorers**
+#'   - `summary()` and `plot_stigmergy_dashboard()`: Prints top-ranked words
+#'     (with scaled centrality lift and exposure lower bounds) and renders the
+#'     multi-panel diagnostic dashboard (including the permutation null panel
+#'     when `permute_stigmergy_db()` has been run).
+#'   - `inspect_decay_cloud()`: Diagnoses strongly negative pooled exposure
+#'     lifts caused by early-peaking topics (Simpson's Paradox).
+#'   - `inspect_high_centrality_candidates()`: Audits non-detected words with
+#'     elevated connectivity gains versus non-users and reports which gate(s)
+#'     disqualified each candidate.
 #'
 #' ## Simulation Suite
 #'
@@ -75,12 +78,14 @@
 #' @section Empirical Detection Pipeline:
 #' - [compute_stigmergy_base_db()]: Stage 1 out-of-core DuckDB aggregation of
 #'   network edges, tokenized text, vocabulary entropy, lagged exposure counts,
-#'   and lagged centrality statistics.
-#' - [score_stigmergy()]: Stage 2 fast in-memory scoring with pooled or
-#'   within-wave empirical-Bayes exposure lift, centrality lift, and composite
-#'   detection gates.
+#'   and per-wave user vs. non-user centrality change statistics.
+#' - [score_stigmergy()]: Stage 2 fast in-memory scoring with capped pooled or
+#'   within-wave Empirical Bayes exposure lift, 95% confidence intervals,
+#'   same-wave non-user centrality comparison, and five detection gates.
+#' - [permute_stigmergy_db()]: Stage 3 read-only permutation null test
+#'   preserving network degree and per-author period activity.
 #' - [plot_stigmergy_dashboard()], [inspect_decay_cloud()], and
-#'   [inspect_high_centrality_candidates()]: Stage 3 visualization and
+#'   [inspect_high_centrality_candidates()]: Stage 4 visualization and
 #'   diagnostic explorers.
 #'
 #' @section Simulation Suite:

@@ -82,8 +82,8 @@ weight to \code{1.0} and deduplicates parallel edges per period so each
 connected pair counts once. Because \code{exposure_lift} only checks whether a
 tie exists, this mainly changes \code{centrality_lift}: \code{TRUE} measures
 \strong{breadth} (whether using a word connects an author to more distinct peers
-next period), while \code{FALSE} measures \strong{intensity} (whether using a word
-deepens existing ties).}
+next period compared with non-users in the same wave), while \code{FALSE}
+measures \strong{intensity} (whether using a word deepens existing ties).}
 
 \item{core_network_only}{Logical; if \code{TRUE} (default), restricts text
 processing, vocabulary filtering, share growth, reach, and entropy strictly
@@ -99,7 +99,7 @@ to \code{FALSE}.}
 \item{min_edge_weight}{Numeric minimum raw edge weight filter (strictly
 greater than \code{min_edge_weight}) applied while streaming edge files into
 DuckDB, \strong{before} \code{unweighted = TRUE} converts weights to \code{1.0}. At \code{0}
-(default), every positive edge is kept. Raising it (e.g., to \code{1.5} or your
+(default), every positive edge is kept. Raising it (e.g., to \code{1.5} or the
 median edge weight) prunes weak or incidental ties before binarizing,
 reducing noise, database size, and runtime.}
 
@@ -145,8 +145,16 @@ shares, and author reach.}
 \item{M_elig_wave}{Tibble of eligible user-wave counts for exposure.}
 \item{exposure_wave_stats}{Compact wave-by-token exposure and adoption
 counts used by \code{\link[=score_stigmergy]{score_stigmergy()}}.}
-\item{centrality_stats}{Token-level lagged centrality lift means, SDs, and
-observation counts.}
+\item{centrality_stats}{Token-level lagged centrality difference:
+\code{centrality_lift_raw} is the difference, pooled across waves with
+weights \code{n_user}, between the mean change in centrality share
+(\code{u} to \code{u + 1}) of users of the token at wave \code{u} and that of non-users
+(overlap users active in text at \code{u} who did not use it). \code{n_cent_obs}
+is the number of user observations; \code{cent_sd} satisfies
+\code{cent_se = cent_sd / sqrt(n_cent_obs)}.}
+\item{centrality_wave_stats}{Per token-wave sufficient statistics
+(\code{n_user}, \code{sum_user}, \code{ss_user}, \code{n_nonuser}, \code{sum_nonuser},
+\code{ss_nonuser}) of that change, used for Welch-style standard errors.}
 }
 }
 \description{

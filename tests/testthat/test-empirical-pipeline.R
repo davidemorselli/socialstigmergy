@@ -188,3 +188,165 @@ test_that("Empirical pipeline handles directed mode, 2-hop exposure, and input g
   res <- score_stigmergy(base_dir, cent_prior_m = 2.0)
   expect_error(score_stigmergy(base_dir, eb_prior_m = 0), "eb_prior_m")
 })
+
+test_that(".centrality_diff_from_stats gives users minus non-users, CIs, and cancels wave level", {
+  ws <- tibble::tibble(
+    token = "a", wave = 1:2,
+    n_user = c(4, 4), sum_user = c(4 * 1.5, 4 * 3.5), ss_user = c(4 * 2.3, 4 * 12.4),
+    n_nonuser = c(10, 10), sum_nonuser = c(10 * 1, 10 * 3), ss_nonuser = c(10 * 1.2, 10 * 9.2)
+  )
+  r <- .centrality_diff_from_stats(ws, cent_prior_m = 0)
+  expect_named(
+    r,
+    c("token", "centrality_lift", "cent_se", "n_cent_obs",
+      "centrality_lift_raw", "cent_nonuser_mean", "cent_ci_lo", "cent_ci_hi", "cent_sd")
+  )
+  expect_equal(r$centrality_lift, 0.5)
+  expect_equal(r$centrality_lift_raw, 0.5)
+  expect_equal(r$n_cent_obs, 8L)
+  expect_equal(r$cent_nonuser_mean, 2)
+  expect_true(r$cent_se > 0)
+  expect_equal(r$cent_ci_lo, r$centrality_lift - 1.96 * r$cent_se)
+  expect_equal(r$cent_ci_hi, r$centrality_lift + 1.96 * r$cent_se)
+  expect_equal(r$cent_sd, r$cent_se * sqrt(r$n_cent_obs))
+
+  # Adding an arbitrary per-wave shift to both users and non-users leaves centrality_lift unchanged
+  shift <- c(10.0, -25.0)
+  # If x' = x + c, sum' = sum + n*c, ss' = ss + 2*c*sum + n*c^2
+  ws_shifted <- ws |>
+    dplyr::mutate(
+      ss_user = .data$ss_user + 2 * shift * .data$sum_user + .data$n_user * shift^2,
+      sum_user = .data$sum_user + .data$n_user * shift,
+      ss_nonuser = .data$ss_nonuser + 2 * shift * .data$sum_nonuser + .data$n_nonuser * shift^2,
+      sum_nonuser = .data$sum_nonuser + .data$n_nonuser * shift
+    )
+  r_shift <- .centrality_diff_from_stats(ws_shifted, cent_prior_m = 0)
+  expect_equal(r_shift$centrality_lift, r$centrality_lift, tolerance = 1e-10)
+  expect_equal(r_shift$cent_se, r$cent_se, tolerance = 1e-10)
+
+  # Empirical Bayes shrinkage toward 0
+  r2 <- .centrality_diff_from_stats(ws, cent_prior_m = 8)
+  expect_equal(r2$centrality_lift, 0.25)
+  expect_equal(r2$centrality_lift_raw, 0.5)
+  expect_equal(r2$cent_ci_lo, 0.25 - 1.96 * r$cent_se)
+  expect_equal(r2$cent_ci_hi, 0.25 + 1.96 * r$cent_se)
+
+  # Empty input returns 0-row tibble with expected schema
+  expect_equal(nrow(.centrality_diff_from_stats(ws[0, ])), 0L)
+})
+
+test_that(".exposure_lift_from_counts caps, gives exact delta-method CI, and handles both modes", {
+  cn <- tibble::tibble(
+    token = c("a", "a", "b", "b", "neg", "zero"),
+    wave = c(1, 2, 1, 2, 1, 1),
+    M_elig_tok_w = c(1000, 1000, 1000, 1000, 1000, 1000),
+    n_exp_total_w = c(100, 100, 2, 2, 200, 50),
+    n_exp_adopt_w = c(20, 20, 2, 2, 0, 0),
+    n_tot_adopt_w = c(30, 30, 2, 2, 100, 0),
+    n_unexp_total_w = c(900, 900, 998, 998, 800, 950),
+    n_unexp_adopt_w = c(10, 10, 0, 0, 100, 0)
+  )
+  for (md in c("pooled", "within_wave")) {
+    r <- .exposure_lift_from_counts(cn, eb_prior_m = 5, exposure_mode = md, exposure_cap = 1.5)
+    expect_true(all(abs(r$exposure_lift) <= 1.5))
+    expect_true(all(abs(r$exposure_lift_lo) <= 1.5, na.rm = TRUE))
+    expect_true(all(abs(r$exposure_lift_hi) <= 1.5, na.rm = TRUE))
+    expect_true(r$exposure_lift_raw[r$token == "b"] > 1.5)
+    expect_equal(r$exposure_lift[r$token == "b"], 1.5)
+    expect_true(r$exposure_lift_raw[r$token == "neg"] < -1.5)
+    expect_equal(r$exposure_lift[r$token == "neg"], -1.5)
+    expect_equal(r$exposure_lift[r$token == "zero"], 0)
+    expect_true(is.na(r$exposure_lift_se[r$token == "zero"]))
+    expect_true(all(r$exposure_lift_lo <= r$exposure_lift_hi, na.rm = TRUE))
+    expect_gt(r$exposure_lift_se[r$token == "b"], r$exposure_lift_se[r$token == "a"])
+
+    # NULL and Inf disable capping
+    r_null <- .exposure_lift_from_counts(cn, eb_prior_m = 5, exposure_mode = md, exposure_cap = NULL)
+    r_inf  <- .exposure_lift_from_counts(cn, eb_prior_m = 5, exposure_mode = md, exposure_cap = Inf)
+    expect_equal(r_null$exposure_lift, r_null$exposure_lift_raw)
+    expect_equal(r_inf$exposure_lift, r_inf$exposure_lift_raw)
+    expect_equal(
+      r_null$exposure_lift_lo[r_null$token == "a"],
+      r_null$exposure_lift_raw[r_null$token == "a"] - 1.96 * r_null$exposure_lift_se[r_null$token == "a"]
+    )
+  }
+
+  # Verify exact delta-method formula for token "a" in pooled mode (m = 5):
+  # Pooled: M = 2000, n_tot = 60 => p0 = 0.03; exp: a=40, n=200 => A1=40.15, N1=205; unexp: a=20, n=1800 => A0=20.15, N0=1805
+  r_p <- .exposure_lift_from_counts(cn, eb_prior_m = 5, exposure_mode = "pooled", exposure_cap = NULL)
+  ra <- r_p[r_p$token == "a", ]
+  A1 <- 40 + 5 * 0.03; N1 <- 205
+  A0 <- 20 + 5 * 0.03; N0 <- 1805
+  expect_equal(ra$exposure_lift_raw, log2((A1 / N1) / (A0 / N0)))
+  expect_equal(ra$exposure_lift_se, sqrt((1 / A1 - 1 / N1) + (1 / A0 - 1 / N0)) / log(2))
+})
+
+test_that("Stage 1 SQL centrality subtraction matches manual calculation and Stage 2 exposure_gate works", {
+  tmp_dir <- tempfile("stig_gate_")
+  dir.create(tmp_dir, recursive = TRUE)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+
+  dat <- make_synthetic_empirical_data(tmp_dir)
+  db_path <- file.path(tmp_dir, "gate_base.duckdb")
+  base <- compute_stigmergy_base_db(
+    text_files = dat$text_files,
+    edge_files = dat$edge_files,
+    db_path = db_path,
+    temp_dir = file.path(tmp_dir, "spill"),
+    threads = 1L,
+    keep_db = TRUE,
+    min_total_count = 5L,
+    min_users = 3L,
+    show_progress = FALSE
+  )
+
+  # Verify kept DuckDB tables and exact match of SQL subtraction vs direct user-level computation
+  con <- DBI::dbConnect(duckdb::duckdb(), dbdir = db_path, read_only = TRUE)
+  on.exit(suppressWarnings(try(DBI::dbDisconnect(con, shutdown = TRUE), silent = TRUE)), add = TRUE)
+  kept_tables <- DBI::dbListTables(con)
+  expect_true(all(c("active_uw_text", "overlap_users", "ties_1hop", "user_cent_delta",
+                    "user_cent_panel", "user_tok_wave", "valid_vocab") %in% kept_tables))
+  expect_named(base$centrality_stats, c("token", "n_cent_obs", "centrality_lift_raw", "cent_sd"))
+  expect_named(base$centrality_wave_stats,
+               c("token", "wave", "n_user", "sum_user", "ss_user", "n_nonuser", "sum_nonuser", "ss_nonuser"))
+
+  utw <- DBI::dbGetQuery(con, "SELECT wave, user_id, token FROM user_tok_wave")
+  ucd <- DBI::dbGetQuery(con, "SELECT wave, user_id, d FROM user_cent_delta")
+  DBI::dbDisconnect(con, shutdown = TRUE)
+
+  w1_users <- utw$user_id[utw$wave == 1L & utw$token == "rallysignal"]
+  d_u <- ucd$d[ucd$wave == 1L & ucd$user_id %in% w1_users]
+  d_n <- ucd$d[ucd$wave == 1L & !(ucd$user_id %in% w1_users)]
+  row_w1 <- base$centrality_wave_stats |>
+    dplyr::filter(.data$token == "rallysignal", .data$wave == 1L)
+  expect_equal(row_w1$n_user, length(d_u))
+  expect_equal(row_w1$n_nonuser, length(d_n))
+  expect_equal(row_w1$sum_user, sum(d_u), tolerance = 1e-12)
+  expect_equal(row_w1$sum_nonuser, sum(d_n), tolerance = 1e-12)
+  expect_equal(row_w1$ss_user, sum(d_u^2), tolerance = 1e-12)
+  expect_equal(row_w1$ss_nonuser, sum(d_n^2), tolerance = 1e-12)
+
+  # Test exposure_gate = "lower_ci" vs "point", exposure_cap, and params recording
+  res_ci <- score_stigmergy(base, exposure_mode = "pooled", min_exposure_lift = 0.1,
+                            exposure_cap = 2.5, exposure_gate = "lower_ci")
+  res_pt <- score_stigmergy(base, exposure_mode = "pooled", min_exposure_lift = 0.1,
+                            exposure_cap = 2.5, exposure_gate = "point")
+
+  expect_equal(res_ci$params$exposure_cap, 2.5)
+  expect_equal(res_ci$params$exposure_gate, "lower_ci")
+  expect_equal(res_pt$params$exposure_gate, "point")
+  expect_true(all(c("exposure_lift_raw", "exposure_lift_se", "exposure_lift_lo", "exposure_lift_hi",
+                    "cent_nonuser_mean", "cent_ci_lo", "cent_ci_hi") %in% names(res_ci$ranking)))
+  expect_true(all(abs(res_ci$ranking$exposure_lift) <= 2.5))
+
+  # Because exposure_lift_lo <= exposure_lift, lower_ci gate is never looser than point gate
+  rk_ci <- res_ci$ranking[order(res_ci$ranking$token), ]
+  rk_pt <- res_pt$ranking[order(res_pt$ranking$token), ]
+  expect_true(all(!rk_ci$pass_exp | rk_pt$pass_exp))
+  expect_equal(rk_ci$pass_exp, !is.na(rk_ci$exposure_lift_lo) & rk_ci$exposure_lift_lo >= 0.1)
+  expect_equal(rk_pt$pass_exp, rk_pt$exposure_lift >= 0.1)
+
+  expect_error(score_stigmergy(base, exposure_cap = 0), "exposure_cap")
+  expect_error(score_stigmergy(base, exposure_cap = -1), "exposure_cap")
+  expect_error(score_stigmergy(base, cent_prior_m = -0.5), "cent_prior_m")
+})

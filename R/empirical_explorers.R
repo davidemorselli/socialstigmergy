@@ -25,7 +25,8 @@
 #'     `trajectories`).}
 #' }
 #'
-#' @seealso [score_stigmergy()], [inspect_high_centrality_candidates()]
+#' @seealso [score_stigmergy()], [inspect_high_centrality_candidates()],
+#'   [permute_stigmergy_db()]
 #' @export
 inspect_decay_cloud <- function(obj, max_pooled_lift = -3.0, top_n = 20L, plot = TRUE) {
   if (!inherits(obj, "empirical_stigmergy")) stop("`obj` must be of class 'empirical_stigmergy'.")
@@ -121,17 +122,18 @@ inspect_decay_cloud <- function(obj, max_pooled_lift = -3.0, top_n = 20L, plot =
 #' Inspect High-Centrality Non-Detected Candidates
 #'
 #' Identifies background (non-detected) tokens that nevertheless exhibit
-#' positive exposure lift and elevated lagged centrality lift—potentially
-#' indicating sub-community stigmergic cues—and reports which detection gate(s)
-#' disqualified each candidate alongside 95% standard-error intervals.
+#' positive exposure lift and elevated lagged centrality lift versus same-wave
+#' non-users -- potentially indicating sub-community stigmergic cues -- and
+#' reports which detection gate(s) disqualified each candidate alongside 95%
+#' standard-error intervals.
 #'
 #' @param obj An object of class `"empirical_stigmergy"` returned by
 #'   [score_stigmergy()].
-#' @param min_cent_x1k Minimum lagged centrality lift (multiplied by 1,000).
-#'   Defaults to `0.40`.
-#' @param min_exp Minimum exposure lift (strictly greater than `min_exp`).
-#'   Defaults to `0.0`.
-#' @param min_cent_obs Minimum number of lagged author-period observations
+#' @param min_cent_x1k Minimum lagged centrality lift versus same-wave non-users
+#'   (multiplied by 1,000). Defaults to `0.40`.
+#' @param min_exp Minimum capped exposure lift (strictly greater than
+#'   `min_exp`). Defaults to `0.0`.
+#' @param min_cent_obs Minimum number of lagged user-period observations
 #'   (`n_cent_obs`) to include. Defaults to `1L`.
 #' @param top_n Integer number of top candidates to plot and return in
 #'   `$tokens`. Defaults to `25L`.
@@ -196,6 +198,7 @@ inspect_high_centrality_candidates <- function(
     dplyr::arrange(dplyr::desc(.data$cent_x1k))
 
   top_df <- utils::head(cands, top_n)
+  eb_df <- dplyr::filter(top_df, !is.na(.data$cent_ci_lo), !is.na(.data$cent_ci_hi))
 
   p_precision <- ggplot2::ggplot(
     top_df,
@@ -203,6 +206,7 @@ inspect_high_centrality_candidates <- function(
   ) +
     ggplot2::geom_hline(yintercept = 0, linetype = "dotted", color = "gray50") +
     ggplot2::geom_errorbar(
+      data = eb_df,
       ggplot2::aes(ymin = .data$cent_ci_lo, ymax = .data$cent_ci_hi),
       width = 0.05, alpha = 0.5
     ) +
@@ -211,8 +215,8 @@ inspect_high_centrality_candidates <- function(
     ggplot2::labs(
       title = "Upper-Right Gray Candidates: Centrality Lift vs. Sample Size",
       subtitle = "Right side with narrow error bars above 0 = robust sub-community cues; left side = small-N noise",
-      x = "Lagged Author-Period Observations (n_cent_obs, log10 scale)",
-      y = "Lagged Centrality Lift x 1,000 (+/- 1.96 SE)",
+      x = "Lagged User-Period Observations (n_cent_obs, log10 scale)",
+      y = "Gain in Connections vs. Non-Users x 1,000 (+/- 1.96 SE)",
       color = "Disqualified By",
       size = "Exposure Lift"
     ) +
@@ -233,11 +237,11 @@ inspect_high_centrality_candidates <- function(
   if (isTRUE(plot) && nrow(top_df) > 0L) print(p_precision)
 
   list(
-    table = cands |> dplyr::select(
+    table = cands |> dplyr::select(dplyr::any_of(c(
       "token", "failed_gates", "stigmergy_score", "total_users", "n_cent_obs",
-      "cent_x1k", "cent_se_x1k", "exposure_lift", "exposure_lift_within",
-      "log_fold_change", "reach_gain", "reach_trajectory"
-    ),
+      "cent_x1k", "cent_se_x1k", "exposure_lift", "exposure_lift_lo",
+      "exposure_lift_within", "log_fold_change", "reach_gain", "reach_trajectory"
+    ))),
     tokens = top_df$token,
     plot = p_precision
   )

@@ -38,5 +38,6 @@ cloud reflects genuine avoidance or a pooled-wave decay artifact (Simpson's
 Paradox from early-peaking tokens that collapse in later periods).
 }
 \seealso{
-\code{\link[=score_stigmergy]{score_stigmergy()}}, \code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}}
+\code{\link[=score_stigmergy]{score_stigmergy()}}, \code{\link[=inspect_high_centrality_candidates]{inspect_high_centrality_candidates()}},
+\code{\link[=permute_stigmergy_db]{permute_stigmergy_db()}}
 }

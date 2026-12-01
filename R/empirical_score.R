@@ -1,9 +1,10 @@
 #' Stage 2: Fast In-Memory Stigmergy Scoring and Signal Detection
 #'
 #' Computes text amplification, reach gain, temporal trend, empirical-Bayes
-#' exposure lift (both pooled and within-wave), lagged centrality lift, a
-#' winsorized composite `stigmergy_score`, and multi-gate signal flags from a
-#' precomputed `"stigmergy_base"` object.
+#' exposure lift (both pooled and within-wave, with symmetric capping and
+#' delta-method confidence intervals), lagged centrality lift versus same-wave
+#' non-users, a winsorized composite `stigmergy_score`, and multi-gate signal
+#' flags from a precomputed `"stigmergy_base"` object.
 #'
 #' @param base An object of class `"stigmergy_base"` created by
 #'   [compute_stigmergy_base_db()].
@@ -22,9 +23,10 @@
 #'   (e.g., when `n_exp_total = 0`, the ratio cleanly becomes `p0 / p0 = 1`,
 #'   giving `exposure_lift = 0`, while large samples are barely affected).
 #'   Increase `eb_prior_m` (e.g., `10`–`20`) to be more conservative toward rare
-#'   words; lower it (e.g., `1`–`2`) if your network is sparse.
+#'   words; lower it (e.g., `1`–`2`) when the network is sparse.
 #' @param cent_prior_m Non-negative optional empirical-Bayes shrinkage prior
-#'   pulling small-sample centrality lifts toward zero. Defaults to `0.0`.
+#'   pulling small-sample centrality differences (`centrality_lift_raw`) toward
+#'   zero via `n_cent_obs / (n_cent_obs + cent_prior_m)`. Defaults to `0.0`.
 #' @param z_cap Numeric winsorization cap (default `4.0`) that caps each of the
 #'   five standardized component scores (`z_lfc`, `z_reach`, `z_trend`, `z_exp`,
 #'   `z_cent`) to `[-z_cap, +z_cap]` before averaging them into
@@ -48,23 +50,35 @@
 #'   period). Acts as the main filter against outside broadcast shocks. Raise
 #'   to `0.5` (≈ +41% lift) or `1.0` (2x lift) to isolate strongly contagious
 #'   words.
-#' @param min_centrality_lift Minimum required within-author gain in normalized
-#'   degree/strength share at period `t` after using the word at `t - 1`
-#'   (default `0.0`, disqualifying words linked to a loss of connectivity).
-#'   **Note on scale:** this threshold is in raw share units, *not* multiplied
-#'   by 1,000 like the plot y-axis and summary table (to require +0.1 on the
-#'   plot, pass `0.0001`). Set to `-Inf` to detect pure peer-to-peer contagion
-#'   regardless of centrality gains.
+#' @param min_centrality_lift Minimum required excess gain in normalized
+#'   degree/strength share (`cent_share(u + 1) - cent_share(u)`) for users of
+#'   the word at wave `u` compared with active overlap non-users in the same
+#'   wave (default `0.0`, disqualifying words linked to relative connectivity
+#'   loss). **Note on scale:** this threshold is in raw share units, *not*
+#'   multiplied by 1,000 like the plot y-axis and summary table (to require
+#'   +0.1 on the plot, pass `0.0001`). Set to `-Inf` to detect pure
+#'   peer-to-peer contagion regardless of centrality gains.
+#' @param exposure_cap Symmetric cap on the log2 scale (default `4.0`) applied
+#'   to `exposure_lift` (used in `z_exp`) and to `exposure_lift_lo` /
+#'   `exposure_lift_hi`; the uncapped point estimate stays in
+#'   `exposure_lift_raw`. Set to `NULL` or `Inf` to disable capping.
+#' @param exposure_gate Character string choosing how `pass_exp` is evaluated:
+#'   `"lower_ci"` (default) requires the lower 95% confidence bound
+#'   `exposure_lift_lo >= min_exposure_lift`; `"point"` uses the capped point
+#'   estimate `exposure_lift >= min_exposure_lift`.
 #'
 #' @return An S3 object of class `"empirical_stigmergy"` containing:
 #' \describe{
 #'   \item{db_path}{Path to the persistent DuckDB database (if retained).}
 #'   \item{params}{Combined list of Stage 1 metadata and Stage 2 scoring
-#'     parameters.}
+#'     parameters (including `exposure_cap` and `exposure_gate`).}
 #'   \item{detected_tokens}{Character vector of tokens passing all detection
 #'     gates.}
 #'   \item{ranking}{Tibble of all valid vocabulary tokens ranked by descending
-#'     `stigmergy_score`, with all component metrics and pass/fail flags.}
+#'     `stigmergy_score`, including exposure CIs (`exposure_lift_raw`,
+#'     `exposure_lift_se`, `exposure_lift_lo`, `exposure_lift_hi`), centrality
+#'     differences vs. non-users (`centrality_lift`, `cent_se`, `n_cent_obs`,
+#'     `cent_nonuser_mean`, `cent_ci_lo`, `cent_ci_hi`), and gate flags.}
 #'   \item{token_wave_stats}{Wave-by-token diffusion statistics.}
 #'   \item{exposure_wave_stats}{Wave-by-token exposure and adoption counts.}
 #'   \item{entropy_summary}{Wave-level author entropy summary.}
@@ -86,11 +100,22 @@ score_stigmergy <- function(
     min_lfc = 0.75,
     min_reach_gain = 0.01,
     min_exposure_lift = 0.25,
-    min_centrality_lift = 0.0
+    min_centrality_lift = 0.0,
+    exposure_cap = 4.0,
+    exposure_gate = c("lower_ci", "point")
 ) {
   if (!inherits(base, "stigmergy_base")) stop("`base` must be created by compute_stigmergy_base_db().")
   exposure_mode <- match.arg(exposure_mode)
-  if (eb_prior_m <= 0) stop("`eb_prior_m` must be > 0.")
+  exposure_gate <- match.arg(exposure_gate)
+  if (!is.null(exposure_cap) && (!is.numeric(exposure_cap) || length(exposure_cap) != 1L || is.na(exposure_cap) || exposure_cap <= 0)) {
+    stop("`exposure_cap` must be NULL or a positive number.")
+  }
+  if (!is.numeric(eb_prior_m) || length(eb_prior_m) != 1L || is.na(eb_prior_m) || eb_prior_m <= 0) {
+    stop("`eb_prior_m` must be > 0.")
+  }
+  if (!is.numeric(cent_prior_m) || length(cent_prior_m) != 1L || is.na(cent_prior_m) || cent_prior_m < 0) {
+    stop("`cent_prior_m` must be >= 0.")
+  }
 
   m <- base$meta
   T_waves <- m$T_waves
@@ -117,77 +142,39 @@ score_stigmergy <- function(
       .groups = "drop"
     )
 
-  # 2. Both Pooled AND Within-Wave Empirical-Bayes Exposure Lift
+  # 2. Empirical-Bayes exposure lift with cap and confidence interval
   if (isTRUE(m$has_exposure) && nrow(base$exposure_wave_stats) > 0L) {
-    ew <- base$exposure_wave_stats |>
-      dplyr::mutate(
-        p0_w      = ifelse(.data$M_elig_tok_w > 0, .data$n_tot_adopt_w / .data$M_elig_tok_w, 0),
-        p_exp_w   = (.data$n_exp_adopt_w + eb_prior_m * .data$p0_w) / (.data$n_exp_total_w + eb_prior_m),
-        p_unexp_w = (.data$n_unexp_adopt_w + eb_prior_m * .data$p0_w) / (.data$n_unexp_total_w + eb_prior_m),
-        valid_w   = (.data$n_tot_adopt_w > 0) & (.data$n_exp_total_w > 0) & (.data$n_unexp_total_w > 0) & (.data$p0_w > 0),
-        lift_w    = ifelse(.data$valid_w, log2(.data$p_exp_w / .data$p_unexp_w), 0),
-        wt_w      = ifelse(.data$valid_w, .data$n_exp_total_w, 0)
-      )
-
-    exp_within <- ew |>
-      dplyr::group_by(.data$token) |>
-      dplyr::summarise(
-        exposure_lift_within = ifelse(sum(.data$wt_w) > 0, sum(.data$wt_w * .data$lift_w) / sum(.data$wt_w), 0),
-        n_valid_exp_waves = sum(.data$valid_w),
-        .groups = "drop"
-      )
-
-    exp_pooled <- ew |>
-      dplyr::group_by(.data$token) |>
-      dplyr::summarise(
-        M_elig_tok    = sum(.data$M_elig_tok_w),
-        n_exp_total   = sum(.data$n_exp_total_w),
-        n_exp_adopt   = sum(.data$n_exp_adopt_w),
-        n_tot_adopt   = sum(.data$n_tot_adopt_w),
-        n_unexp_total = sum(.data$n_unexp_total_w),
-        n_unexp_adopt = sum(.data$n_unexp_adopt_w),
-        .groups = "drop"
-      ) |>
-      dplyr::mutate(
-        p0            = ifelse(.data$M_elig_tok > 0, .data$n_tot_adopt / .data$M_elig_tok, 0),
-        p_adopt_exp   = (.data$n_exp_adopt + eb_prior_m * .data$p0) / (.data$n_exp_total + eb_prior_m),
-        p_adopt_unexp = (.data$n_unexp_adopt + eb_prior_m * .data$p0) / (.data$n_unexp_total + eb_prior_m),
-        exposure_lift_pooled = ifelse(
-          .data$n_tot_adopt <= 0 | .data$n_exp_total <= 0 | .data$n_unexp_total <= 0 | .data$p0 <= 0,
-          0, log2(.data$p_adopt_exp / .data$p_adopt_unexp)
-        )
-      )
-
-    exposure_metrics <- exp_pooled |>
-      dplyr::left_join(exp_within, by = "token") |>
-      dplyr::mutate(
-        exposure_lift = if (exposure_mode == "within_wave") .data$exposure_lift_within else .data$exposure_lift_pooled
-      )
+    exposure_metrics <- .exposure_lift_from_counts(
+      base$exposure_wave_stats, eb_prior_m, exposure_mode, exposure_cap
+    )
+    # Both raw variants are kept for the diagnostic explorers.
+    for (md in c("pooled", "within_wave")) {
+      r <- .exposure_lift_from_counts(base$exposure_wave_stats, eb_prior_m, md, NULL)
+      exposure_metrics[[if (md == "pooled") "exposure_lift_pooled" else "exposure_lift_within"]] <-
+        r$exposure_lift_raw[match(exposure_metrics$token, r$token)]
+    }
   } else {
     exposure_metrics <- tibble::tibble(
       token = base$valid_vocab$token,
+      exposure_lift = 0, exposure_lift_raw = 0, exposure_lift_se = NA_real_,
+      exposure_lift_lo = NA_real_, exposure_lift_hi = NA_real_,
       n_exp_total = 0, n_exp_adopt = 0, n_tot_adopt = 0,
-      p_adopt_exp = NA_real_, p_adopt_unexp = NA_real_,
-      exposure_lift_pooled = 0, exposure_lift_within = 0,
-      n_valid_exp_waves = 0L, exposure_lift = 0
+      p_adopt_exp = NA_real_, p_adopt_unexp = NA_real_, n_valid_exp_waves = 0L,
+      exposure_lift_pooled = 0, exposure_lift_within = 0
     )
   }
 
-  # 3. Centrality lift with optional EB shrinkage + standard errors
+  # 3. Centrality difference (users minus non-users) + standard errors
+  cent_fit <- .centrality_diff_from_stats(base$centrality_wave_stats, cent_prior_m)
   cent_metrics <- base$valid_vocab |>
     dplyr::select("token") |>
-    dplyr::left_join(base$centrality_stats, by = "token") |>
+    dplyr::left_join(cent_fit, by = "token") |>
     dplyr::mutate(
       n_cent_obs = tidyr::replace_na(as.integer(.data$n_cent_obs), 0L),
       centrality_lift_raw = tidyr::replace_na(.data$centrality_lift_raw, 0),
-      cent_sd = tidyr::replace_na(.data$cent_sd, 0),
-      cent_se = ifelse(.data$n_cent_obs > 1L, .data$cent_sd / sqrt(.data$n_cent_obs), NA_real_),
-      centrality_lift = if (cent_prior_m > 0) {
-        (.data$n_cent_obs * .data$centrality_lift_raw) / (.data$n_cent_obs + cent_prior_m)
-      } else {
-        .data$centrality_lift_raw
-      }
-    )
+      centrality_lift = tidyr::replace_na(.data$centrality_lift, 0)
+    ) |>
+    dplyr::select(-dplyr::any_of("cent_sd"))
 
   # 4. Winsorized composite score & gates
   safe_z <- function(x, cap = z_cap) {
@@ -208,13 +195,18 @@ score_stigmergy <- function(
       z_lfc   = safe_z(.data$log_fold_change),
       z_reach = safe_z(.data$reach_gain),
       z_trend = safe_z(.data$trend_cor),
-      z_exp   = if (m$has_exposure) safe_z(.data$exposure_lift) else 0,
+      z_exp   = if (m$has_exposure) safe_z(.data$exposure_lift) else 0, # capped lift
       z_cent  = if (m$has_cent_lift) safe_z(.data$centrality_lift) else 0,
       stigmergy_score = (.data$z_lfc + .data$z_reach + .data$z_trend + .data$z_exp + .data$z_cent) / n_comp,
       pass_score = .data$stigmergy_score >= score_threshold,
       pass_lfc   = .data$log_fold_change >= min_lfc,
       pass_reach = .data$reach_gain >= min_reach_gain,
-      pass_exp   = !m$has_exposure | (.data$exposure_lift >= min_exposure_lift),
+      pass_exp   = !m$has_exposure | (
+        if (exposure_gate == "lower_ci") {
+          !is.na(.data$exposure_lift_lo) & .data$exposure_lift_lo >= min_exposure_lift
+        } else {
+          .data$exposure_lift >= min_exposure_lift
+        }),
       pass_cent  = !m$has_cent_lift | (.data$centrality_lift >= min_centrality_lift),
       detected   = .data$pass_score & .data$pass_lfc & .data$pass_reach & .data$pass_exp & .data$pass_cent
     ) |>
@@ -226,7 +218,8 @@ score_stigmergy <- function(
     cent_prior_m = cent_prior_m, z_cap = z_cap,
     score_threshold = score_threshold, min_lfc = min_lfc,
     min_reach_gain = min_reach_gain, min_exposure_lift = min_exposure_lift,
-    min_centrality_lift = min_centrality_lift
+    min_centrality_lift = min_centrality_lift,
+    exposure_cap = exposure_cap, exposure_gate = exposure_gate
   ))
 
   res <- list(
@@ -266,4 +259,183 @@ print.empirical_stigmergy <- function(x, ...) {
     cat("  Detected tokens:", paste(shown, collapse = ", "), suffix, "\n", sep = " ")
   }
   invisible(x)
+}
+
+#' Exposure lift with delta-method standard error (internal)
+#'
+#' Per token, log2 relative risk of adoption (exposed vs unexposed) from
+#' EB-adjusted counts. For one set of counts, `A = a + m * p0`, `N = n + m`,
+#' `p = A / N`, `Var(ln p) = 1/A - 1/N`; `Var(ln RR)` is the sum over the two
+#' arms and the SE on the log2 scale divides by `ln 2`. `"pooled"` sums counts
+#' over waves first; `"within_wave"` computes each valid wave and averages with
+#' weights `n_exp_total_w`, `SE = sqrt(sum(w^2 se^2)) / sum(w)`.
+#' Invalid cases (no adopters, no exposed or no unexposed) give lift 0 and NA SE.
+#'
+#' @param counts Tibble with `token`, `wave`, `M_elig_tok_w`, `n_exp_total_w`,
+#'   `n_exp_adopt_w`, `n_tot_adopt_w`, `n_unexp_total_w`, `n_unexp_adopt_w`.
+#' @param eb_prior_m EB prior strength (> 0).
+#' @param exposure_mode `"pooled"` or `"within_wave"`.
+#' @param exposure_cap Symmetric log2 cap or `NULL`/`Inf`.
+#' @return Tibble: `token`, `exposure_lift` (capped), `exposure_lift_raw`,
+#'   `exposure_lift_se`, `exposure_lift_lo`, `exposure_lift_hi` (capped),
+#'   `n_exp_total`, `n_exp_adopt`, `n_tot_adopt`, `p_adopt_exp`,
+#'   `p_adopt_unexp`, `n_valid_exp_waves`.
+#' @keywords internal
+#' @noRd
+.exposure_lift_from_counts <- function(counts, eb_prior_m, exposure_mode = c("pooled", "within_wave"),
+                                       exposure_cap = 4.0) {
+  exposure_mode <- match.arg(exposure_mode)
+  if (is.null(counts) || nrow(counts) == 0L) {
+    return(tibble::tibble(
+      token = character(0), exposure_lift = numeric(0), exposure_lift_raw = numeric(0),
+      exposure_lift_se = numeric(0), exposure_lift_lo = numeric(0), exposure_lift_hi = numeric(0),
+      n_exp_total = numeric(0), n_exp_adopt = numeric(0), n_tot_adopt = numeric(0),
+      p_adopt_exp = numeric(0), p_adopt_unexp = numeric(0), n_valid_exp_waves = integer(0)
+    ))
+  }
+  arm <- function(a, n, p0, m) {
+    A <- a + m * p0
+    N <- n + m
+    list(p = A / N, v = 1 / A - 1 / N)
+  }
+  calc_vecs <- function(M_elig_tok, n_exp_total, n_exp_adopt, n_tot_adopt, n_unexp_total, n_unexp_adopt) {
+    p0 <- ifelse(M_elig_tok > 0, n_tot_adopt / M_elig_tok, 0)
+    e <- arm(n_exp_adopt, n_exp_total, p0, eb_prior_m)
+    u <- arm(n_unexp_adopt, n_unexp_total, p0, eb_prior_m)
+    valid <- n_tot_adopt > 0 & n_exp_total > 0 & n_unexp_total > 0 & p0 > 0
+    list(
+      valid = valid,
+      p_e = e$p,
+      p_u = u$p,
+      lift = ifelse(valid, log2(e$p / u$p), 0),
+      se = ifelse(valid, sqrt(pmax(e$v + u$v, 0)) / log(2), NA_real_)
+    )
+  }
+
+  M_elig_tok    <- as.numeric(counts$M_elig_tok_w)
+  n_exp_total   <- as.numeric(counts$n_exp_total_w)
+  n_exp_adopt   <- as.numeric(counts$n_exp_adopt_w)
+  n_tot_adopt   <- as.numeric(counts$n_tot_adopt_w)
+  n_unexp_total <- as.numeric(counts$n_unexp_total_w)
+  n_unexp_adopt <- as.numeric(counts$n_unexp_adopt_w)
+  valid_w       <- as.numeric(n_tot_adopt > 0 & n_exp_total > 0 & n_unexp_total > 0 & M_elig_tok > 0)
+
+  if (exposure_mode == "pooled") {
+    mat <- cbind(M_elig_tok, n_exp_total, n_exp_adopt, n_tot_adopt, n_unexp_total, n_unexp_adopt, valid_w)
+    S <- rowsum(mat, counts$token, reorder = TRUE)
+    tok <- rownames(S)
+    cc <- calc_vecs(S[, 1L], S[, 2L], S[, 3L], S[, 4L], S[, 5L], S[, 6L])
+    exposure_lift_raw <- unname(cc$lift)
+    exposure_lift_se  <- unname(cc$se)
+    n_valid_exp_waves <- as.integer(round(unname(S[, 7L])))
+    n_exp_tot_out     <- unname(S[, 2L])
+    n_exp_adp_out     <- unname(S[, 3L])
+    n_tot_adp_out     <- unname(S[, 4L])
+    p_adopt_exp       <- unname(cc$p_e)
+    p_adopt_unexp     <- unname(cc$p_u)
+  } else {
+    cw <- calc_vecs(M_elig_tok, n_exp_total, n_exp_adopt, n_tot_adopt, n_unexp_total, n_unexp_adopt)
+    wt   <- ifelse(cw$valid, n_exp_total, 0)
+    wse2 <- ifelse(cw$valid, (wt^2) * (cw$se^2), 0)
+    wpe  <- ifelse(cw$valid, wt * cw$p_e, 0)
+    wpu  <- ifelse(cw$valid, wt * cw$p_u, 0)
+    mat  <- cbind(wt, wt * cw$lift, wse2, valid_w, n_exp_total, n_exp_adopt, n_tot_adopt, wpe, wpu)
+    S    <- rowsum(mat, counts$token, reorder = TRUE)
+    tok  <- rownames(S)
+    sw   <- unname(S[, 1L])
+    exposure_lift_raw <- ifelse(sw > 0, unname(S[, 2L]) / sw, 0)
+    exposure_lift_se  <- ifelse(sw > 0, sqrt(unname(S[, 3L])) / sw, NA_real_)
+    n_valid_exp_waves <- as.integer(round(unname(S[, 4L])))
+    n_exp_tot_out     <- unname(S[, 5L])
+    n_exp_adp_out     <- unname(S[, 6L])
+    n_tot_adp_out     <- unname(S[, 7L])
+    p_adopt_exp       <- ifelse(sw > 0, unname(S[, 8L]) / sw, NA_real_)
+    p_adopt_unexp     <- ifelse(sw > 0, unname(S[, 9L]) / sw, NA_real_)
+  }
+
+  cap <- if (is.null(exposure_cap) || !is.finite(exposure_cap)) Inf else exposure_cap
+  cp <- function(x) pmax(-cap, pmin(cap, x))
+  tibble::tibble(
+    token             = tok,
+    exposure_lift     = cp(exposure_lift_raw),
+    exposure_lift_raw = exposure_lift_raw,
+    exposure_lift_se  = exposure_lift_se,
+    exposure_lift_lo  = cp(exposure_lift_raw - 1.96 * exposure_lift_se),
+    exposure_lift_hi  = cp(exposure_lift_raw + 1.96 * exposure_lift_se),
+    n_exp_total       = n_exp_tot_out,
+    n_exp_adopt       = n_exp_adp_out,
+    n_tot_adopt       = n_tot_adp_out,
+    p_adopt_exp       = p_adopt_exp,
+    p_adopt_unexp     = p_adopt_unexp,
+    n_valid_exp_waves = n_valid_exp_waves
+  )
+}
+
+#' Centrality difference users minus non-users (internal)
+#'
+#' Per wave: `diff = mean_user - mean_nonuser` of the change in centrality
+#' share (`cent_share(u + 1) - cent_share(u)`), Welch variance
+#' `s2_u/n_u + s2_n/n_n` (groups with `< 2` observations borrow the other
+#' group's variance in that wave). Waves with no users or no non-users are
+#' dropped. Waves are combined with weights `n_user` (so
+#' `n_cent_obs = sum(n_user)`): `raw = sum(n_u * diff) / sum(n_u)`,
+#' `se = sqrt(sum(n_u^2 var)) / sum(n_u)`. Shrinkage:
+#' `centrality_lift = raw * n / (n + cent_prior_m)`; `cent_se` is the unshrunk
+#' SE and `cent_ci_lo`, `cent_ci_hi` are `centrality_lift +/- 1.96 * cent_se`.
+#'
+#' @param wave_stats `centrality_wave_stats` tibble (`token`, `wave`, `n_user`,
+#'   `sum_user`, `ss_user`, `n_nonuser`, `sum_nonuser`, `ss_nonuser`).
+#' @param cent_prior_m Shrinkage strength (>= 0).
+#' @return Tibble: `token`, `centrality_lift`, `cent_se`, `n_cent_obs`,
+#'   `centrality_lift_raw`, `cent_nonuser_mean`, `cent_ci_lo`, `cent_ci_hi`,
+#'   `cent_sd`.
+#' @keywords internal
+#' @noRd
+.centrality_diff_from_stats <- function(wave_stats, cent_prior_m = 0) {
+  empty <- tibble::tibble(
+    token = character(0), centrality_lift = numeric(0),
+    cent_se = numeric(0), n_cent_obs = integer(0),
+    centrality_lift_raw = numeric(0), cent_nonuser_mean = numeric(0),
+    cent_ci_lo = numeric(0), cent_ci_hi = numeric(0), cent_sd = numeric(0)
+  )
+  if (is.null(wave_stats) || nrow(wave_stats) == 0L) return(empty)
+  d <- wave_stats[wave_stats$n_user > 0 & wave_stats$n_nonuser > 0, , drop = FALSE]
+  if (nrow(d) == 0L) return(empty)
+
+  svar <- function(n, s, ss) ifelse(n > 1, pmax(ss - s^2 / n, 0) / (n - 1), NA_real_)
+  n_u  <- as.numeric(d$n_user)
+  n_n  <- as.numeric(d$n_nonuser)
+  mu   <- as.numeric(d$sum_user) / n_u
+  mn   <- as.numeric(d$sum_nonuser) / n_n
+  vu   <- svar(n_u, as.numeric(d$sum_user), as.numeric(d$ss_user))
+  vn   <- svar(n_n, as.numeric(d$sum_nonuser), as.numeric(d$ss_nonuser))
+  vu   <- ifelse(is.na(vu), vn, vu)
+  vn   <- ifelse(is.na(vn), vu, vn)
+  vw   <- vu / n_u + vn / n_n
+  na_v <- is.na(vw)
+  vw_s <- ifelse(na_v, 0, vw)
+  diff <- mu - mn
+
+  mat <- cbind(n_u, n_u * diff, (n_u^2) * vw_s, n_u * mn, as.numeric(na_v))
+  S   <- rowsum(mat, d$token, reorder = TRUE)
+  tok <- rownames(S)
+  su  <- unname(S[, 1L])
+  n_obs <- as.integer(round(su))
+  raw   <- unname(S[, 2L]) / su
+  se    <- ifelse(n_obs > 1L & unname(S[, 5L]) == 0, sqrt(unname(S[, 3L])) / su, NA_real_)
+  nonu  <- unname(S[, 4L]) / su
+  csd   <- ifelse(is.na(se), 0, se * sqrt(n_obs))
+  lift  <- if (cent_prior_m > 0) raw * n_obs / (n_obs + cent_prior_m) else raw
+
+  tibble::tibble(
+    token               = tok,
+    centrality_lift     = lift,
+    cent_se             = se,
+    n_cent_obs          = n_obs,
+    centrality_lift_raw = raw,
+    cent_nonuser_mean   = nonu,
+    cent_ci_lo          = lift - 1.96 * se,
+    cent_ci_hi          = lift + 1.96 * se,
+    cent_sd             = csd
+  )
 }

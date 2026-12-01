@@ -27,5 +27,6 @@ adoption trajectories, (4) Author-level vocabulary entropy trajectory, and
 been run).
 }
 \seealso{
-\code{\link[=score_stigmergy]{score_stigmergy()}}, \code{\link[=summary.empirical_stigmergy]{summary.empirical_stigmergy()}}
+\code{\link[=score_stigmergy]{score_stigmergy()}}, \code{\link[=permute_stigmergy_db]{permute_stigmergy_db()}},
+\code{\link[=summary.empirical_stigmergy]{summary.empirical_stigmergy()}}
 }
