@@ -35,14 +35,14 @@ The `socialstigmergy` package separates genuine peer-to-peer linguistic coordina
 The analysis begins by loading `socialstigmergy` and locating the chronological text and network files for the 2021 South Africa vaccine dataset.
 
 ```{r}
-# remotes::install_github("davidemorselli/socialstigmergy", force = TRUE)
+remotes::install_github("davidemorselli/socialstigmergy", force = T)
 library(socialstigmergy)
 
-dataDir <- "/home/dmorsell/sync/Articoli/stigmergy/SA_data/"
-files <- dir(dataDir, full.names = TRUE)
+dataDir = "/home/dmorsell/sync/Articoli/stigmergy/SA_data/"
+files = dir(dataDir, full.names = TRUE)
 
-text_files <- files[grep("2021_SA_vaccine", files)]
-edge_files <- files[grep("wip", files)]
+text_files = files[grep("2021_SA_vaccine", files)]
+edge_files = files[grep("wip", files)]
 
 basename(text_files)
 basename(edge_files)
@@ -52,8 +52,8 @@ basename(edge_files)
 
 - `dataDir`: Path to the folder holding all CSV files for the longitudinal study.
 - `dir(dataDir, full.names = TRUE)`: Lists every file in `dataDir` with its full directory path so the functions can read them directly.
-- `text_files <- files[grep("2021_SA_vaccine", files)]`: Selects the four period-level post files (`phase1` through `phase4`). Each text file contains an `author` column (account identifier) and a `text` column (post content).
-- `edge_files <- files[grep("wip", files)]`: Selects the four period-level interaction network files (`phase1_wip.csv` through `phase4_wip.csv`). Each edge file contains `source`, `target`, and `weight` columns representing interactions between accounts.
+- `text_files = files[grep("2021_SA_vaccine", files)]`: Selects the four period-level post files (`phase1` through `phase4`). Each text file contains an `author` column (account identifier) and a `text` column (post content).
+- `edge_files = files[grep("wip", files)]`: Selects the four period-level interaction network files (`phase1_wip.csv` through `phase4_wip.csv`). Each edge file contains `source`, `target`, and `weight` columns representing interactions between accounts.
 - **Chronological alignment**: Both vectors must appear in the exact same time order (`phase1`, `phase2`, `phase3`, `phase4`), because the pipeline compares each wave against the immediately preceding wave.
 
 ------------------------------------------------------------------------
@@ -62,9 +62,9 @@ basename(edge_files)
 
 Stage 1 performs all heavy file reading and counting once, saving a compact `"stigmergy_base"` object and a local `DuckDB` database. Keeping this step separate means later scoring thresholds and read-only permutation tests can run without re-reading millions of raw edges.
 
-```{r, eval=FALSE}
+```{r, eval=T}
 #| cache: true
-base <- compute_stigmergy_base_db(
+base = compute_stigmergy_base_db(
   text_files = text_files,
   edge_files = edge_files,
   period_labels = c("P1", "P2", "P3", "P4"),
@@ -74,7 +74,7 @@ base <- compute_stigmergy_base_db(
   to_col = "target",
   weight_col = "weight",
   edge_direction = "retweeter_to_author",
-  db_path = tempfile(fileext = ".duckdb"),
+  db_path = file.path(dataDir, "sa_vaccine_base.duckdb"),
   temp_dir = tempdir(),
   memory_limit = "6GB",
   threads = max(1L, parallel::detectCores() - 1L),
@@ -96,6 +96,10 @@ base <- compute_stigmergy_base_db(
 )
 
 print(base)
+```
+
+```{r, include=FALSE, eval=F}
+saveRDS(base,"~/sync/Articoli/stigmergy/SA_data/base_core_unw.rds")
 ```
 
 ### What Happens Inside Stage 1
@@ -140,7 +144,7 @@ print(base)
 
 #### Database and Hardware Settings
 
-- `db_path`: Location of the `DuckDB` database file created on disk. (In a persistent project script, setting `db_path = "sa_vaccine_base.duckdb"` saves the database in the working folder; `tempfile(fileext = ".duckdb")` keeps the walkthrough self-contained.)
+- `db_path`: Location of the `DuckDB` database file created on disk. Storing it in the data directory (`file.path(dataDir, "sa_vaccine_base.duckdb")`) instead of a temporary folder ensures it persists across R sessions and Quarto cache reloads so `permute_stigmergy_db()` can always reopen it.
 - `keep_db = TRUE`: Retains the compacted `DuckDB` file on disk after Stage 1 finishes, which is required for running `permute_stigmergy_db()` in Stage 3.
 - `temp_dir`, `memory_limit = "6GB"`, `threads`: Resource limits passed to `DuckDB` for out-of-core processing.
 - `show_progress = FALSE`: Suppresses the 7-step console progress bar for clean document output.
@@ -163,13 +167,12 @@ Inside `base`, the object stores `meta` (dataset summary), `valid_vocab` (filter
 
 Stage 2 turns the counts in `base` into a composite `stigmergy_score` for each of the 11,386 words and flags candidates that pass all five detection gates.
 
-```{r, include=FALSE}
-library(knitr)
-base <- readRDS("~/sync/Articoli/stigmergy/SA_data/base_core_unw.rds")
+```{r, include=FALSE, eval=FALSE}
+base = readRDS("~/sync/Articoli/stigmergy/SA_data/base_core_unw.rds")
 ```
 
 ```{r}
-res <- score_stigmergy(
+res = score_stigmergy(
   base = base,
   early_waves = 1L,
   late_waves = c(3L, 4L),
@@ -204,7 +207,7 @@ res$ranking |>
 For comparison, `"within_wave"` mode estimates exposure lift inside each wave separately before combining across waves:
 
 ```{r}
-res_within <- score_stigmergy(
+res_within = score_stigmergy(
   base = base,
   exposure_mode = "within_wave",
   exposure_cap = 4.0,
@@ -242,7 +245,7 @@ Each metric is standardized into a z-score (standard deviations above or below t
   - `score_threshold = 1.5`: Minimum `stigmergy_score` (`+1.5` SD above the vocabulary average).
   - `min_lfc = 0.75`: Minimum log2 fold-change in word share.
   - `min_reach_gain = 0.01`: Minimum `+1` percentage point increase in active-author reach, filtering out spam or tiny cliques.
-  - `min_exposure_lift = 0.25`: Minimum log2 relative risk threshold (`2^0.25 ≈ 1.19`, meaning exposed non-users are at least ~19% more likely to adopt the word—evaluated on `exposure_lift_lo` when `exposure_gate = "lower_ci"`).
+  - `min_exposure_lift = 0.25`: Minimum log2 relative risk threshold (`2^0.25 ≈ 1.19`, meaning exposed non-users are at least \~19% more likely to adopt the word—evaluated on `exposure_lift_lo` when `exposure_gate = "lower_ci"`).
   - `min_centrality_lift = 0.0`: Minimum excess connectivity gain relative to same-wave non-users. Note that `min_centrality_lift` is specified in **raw share units**, whereas summary tables and plots multiply centrality lift by `1,000`.
 
 ### Interpreting the Output on the SA Vaccine Dataset
@@ -314,25 +317,22 @@ plot_stigmergy_dashboard(res, print_plots = TRUE)
 
 Even when a word spreads among connected authors and coincides with higher connectivity, part of that pattern could arise mechanically if prolific writers or highly connected hubs happen to talk more during surging waves. `permute_stigmergy_db()` tests whether each word's observed network exposure lift and centrality lift exceed what would arise by chance when author activity and network structure are held fixed.
 
-```{r, eval=FALSE}
-res_perm <- permute_stigmergy_db(
+```{r, eval=T}
+res_perm = permute_stigmergy_db(
   obj = res,
-  n_perm = 200L,
+  n_perm = 50L,
   tokens = NULL,
   seed = 42L,
   show_progress = TRUE,
   degree_strata = TRUE,
   threads = max(1L, parallel::detectCores() - 1L)
 )
-
-head(res_perm$permutation$results, 15)
-summary(res_perm, plot = FALSE, top_n = 15)
 ```
 
-```{r, eval=FALSE}
+```{r, eval=T, cache=FALSE}
 #| fig-width: 11
 #| fig-height: 6
-plots_perm <- plot_stigmergy_dashboard(res_perm, print_plots = TRUE)
+plot_permute = plot_stigmergy_dashboard(res_perm, print_plots = TRUE)
 ```
 
 ### What Holding Activity and Network Degree Fixed Means in Plain Language
@@ -369,7 +369,7 @@ Running `permute_stigmergy_db()` populates `res_perm$permutation$results` and jo
 - `cent_obs_perm`, `cent_null_mean`, `cent_null_lo`, `cent_null_hi`, `p_cent`, `p_cent_fdr`: Matching observed value, 95% null interval, raw p-value, and BH-adjusted FDR value for centrality lift versus non-users.
 - **Fifth Dashboard Panel (`plots_perm$permutation`)**: Plots each top word's observed lift as a colored dot (`#d95f02` orange for `FDR < 0.05`, `#2c7fb8` blue for `Raw p < 0.05`, gray for `n.s.`) against its horizontal 95% gray null bar (`null_lo` to `null_hi`) across two side-by-side facets (`EB Exposure Lift` and `Gain in Connections vs. Non-Users (x 1,000)`).
 
-On the 2021 SA vaccine dataset (`n_perm = 200L`, `seed = 42L`, 50 top/detected words tested, ~9.1 seconds on 7 threads in pooled mode and ~16.2 seconds in within-wave mode):
+On the 2021 SA vaccine dataset (`n_perm = 200L`, `seed = 42L`, 50 top/detected words tested, \~9.1 seconds on 7 threads in pooled mode and \~16.2 seconds in within-wave mode):
 
 - **Why the null baseline is positive for surging words**: Across a random sample of 300 vocabulary words, median `exp_null_mean` sits near zero (`0.019` pooled, `0.167` within-wave). Among the top 50 rapidly surging words, however, median `exp_null_mean` rises to `1.267` (pooled) and `1.401` (within-wave) because heavy Wave 3–4 volume growth combined with hub activity creates substantial baseline overlap even when word sets are shuffled randomly. The permutation test directly subtracts out that activity-and-degree baseline.
 - **Exposure significance among detected words**: In pooled mode, **4 of the 11** detected tokens beat their activity-and-degree null at `p_exp < 0.05` (`natural_immunity` at `p_exp = 0.0050`, `vax` at `p_exp = 0.0199`, `vaxed` at `p_exp = 0.0249`, and `unvaxxed` at `p_exp = 0.0398`), with `natural_immunity` (`obs = 0.913` vs. `null_mean = 0.466`, `p_exp_fdr = 0.0498`) clearing the strict multiple-testing threshold `p_exp_fdr < 0.05`. In within-wave mode, `vaxed` likewise exceeds its null (`obs = 1.312` vs. `null_mean = 0.876`, `p_exp = 0.0398`).
@@ -386,7 +386,7 @@ Stage 4 provides two diagnostic functions for inspecting "gray-pattern" words th
 ```{r}
 #| fig-width: 11
 #| fig-height: 5
-decay_audit <- inspect_decay_cloud(
+decay_audit = inspect_decay_cloud(
   obj = res,
   max_pooled_lift = -3.0,
   top_n = 20L,
@@ -420,7 +420,7 @@ head(decay_audit$table, 10)
 ```{r}
 #| fig-width: 10
 #| fig-height: 6
-hi_cent <- inspect_high_centrality_candidates(
+hi_cent = inspect_high_centrality_candidates(
   obj = res,
   min_cent_x1k = 0.40,
   min_exp = 0.0,

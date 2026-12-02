@@ -26,8 +26,8 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
   det_tokens <- obj$detected_tokens
 
   scope_lbl <- if (isTRUE(p$core_network_only)) "Core Only" else "Full Corpus"
-  wt_lbl    <- if (isTRUE(p$unweighted)) "Unweighted" else "Weighted"
-  exp_lbl   <- if (p$exposure_mode == "within_wave") "Peer-to-Peer Spread (Within-Wave)" else "Peer-to-Peer Spread (Pooled)"
+  wt_lbl <- if (isTRUE(p$unweighted)) "Unweighted" else "Weighted"
+  exp_lbl <- if (p$exposure_mode == "within_wave") "Peer-to-Peer Spread (Within-Wave)" else "Peer-to-Peer Spread (Pooled)"
 
   rk_plot <- rk |>
     dplyr::mutate(status = ifelse(.data$detected, "Detected Signal", "Background")) |>
@@ -189,7 +189,7 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
     perm_long <- dplyr::bind_rows(
       pt |> dplyr::transmute(
         token = factor(.data$token, levels = tok_ord),
-        metric = "EB Exposure Lift",
+        metric = exp_lbl,
         obs = .data$exp_obs_perm,
         null_mean = .data$exp_null_mean,
         null_lo = .data$exp_null_lo,
@@ -227,12 +227,12 @@ plot_stigmergy_dashboard <- function(obj, print_plots = TRUE) {
       ) +
       ggplot2::geom_point(ggplot2::aes(x = .data$null_mean), color = "gray35", shape = "|", size = 3.5) +
       ggplot2::geom_point(ggplot2::aes(x = .data$obs, color = .data$sig), size = 3.0) +
-      ggplot2::facet_wrap(~ metric, scales = "free_x") +
+      ggplot2::facet_wrap(~metric, scales = "free_x") +
       ggplot2::scale_color_manual(values = c("FDR < 0.05" = "#d95f02", "Raw p < 0.05" = "#2c7fb8", "n.s." = "gray50")) +
       ggplot2::labs(
         title = "Observed Network Lifts vs. 95% Null Intervals (token sets shuffled among authors)",
         subtitle = sprintf(
-          "B = %d | Mode = %s | Null: %s",
+          "N. permutations = %d | Mode = %s | Null: %s",
           obj$permutation$n_perm, obj$permutation$exposure_mode, null_lbl
         ),
         x = "Metric Value",

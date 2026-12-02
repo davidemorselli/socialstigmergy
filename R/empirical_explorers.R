@@ -177,19 +177,29 @@ inspect_high_centrality_candidates <- function(
       (.data$centrality_lift * 1000) >= min_cent_x1k,
       .data$n_cent_obs >= min_cent_obs
     ) |>
-    dplyr::left_join(traj_str, by = "token") |>
-    dplyr::rowwise() |>
+    dplyr::left_join(traj_str, by = "token")
+
+  gate_cols <- list(
+    pass_score = "score",
+    pass_lfc   = "lfc",
+    pass_reach = "reach_gain",
+    pass_exp   = "exp_lift",
+    pass_cent  = "cent_lift"
+  )
+  failed_vec <- if (nrow(cands) == 0L) {
+    character(0)
+  } else {
+    vapply(seq_len(nrow(cands)), function(i) {
+      parts <- unlist(lapply(names(gate_cols), function(col) {
+        if (isFALSE(cands[[col]][i])) gate_cols[[col]] else NULL
+      }))
+      paste(parts, collapse = " + ")
+    }, character(1))
+  }
+
+  cands <- cands |>
     dplyr::mutate(
-      failed_gates = paste(c(
-        if (!.data$pass_score) "score",
-        if (!.data$pass_lfc)   "lfc",
-        if (!.data$pass_reach) "reach_gain",
-        if (!.data$pass_exp)   "exp_lift",
-        if (!.data$pass_cent)  "cent_lift"
-      ), collapse = " + ")
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::mutate(
+      failed_gates = failed_vec,
       cent_x1k = .data$centrality_lift * 1000,
       cent_se_x1k = .data$cent_se * 1000,
       cent_ci_lo = .data$cent_x1k - 1.96 * .data$cent_se_x1k,
